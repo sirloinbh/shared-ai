@@ -14,6 +14,8 @@ One AI service for every daysofme app ([ADR-0017](https://github.com/sirloinbh/p
 |---|---|
 | `/api/health` | 200 `{ status: "ok", apps: [...] }` with the apps whose tools the hub holds; 503 when the database does not answer |
 | `POST /api/chat` | One AI shell turn, answered as a server-sent event stream (below). Needs the shared sign-in session of the owner, the header `X-Requested-With: ai-shell`, and a Claude key |
+| `POST /api/service/chat` | The same turn as `/api/chat` for an app's backend, with a service token (below). Read-only tools only, no confirmation |
+| `POST /api/service/tools/:tool` | One read-only tool called directly by an app's backend: `{ input }` answers `{ result }`. `:tool` is the hub name, for example `cert_manager__list_earned_certifications` |
 | `POST /api/chat/confirm` | The owner's Allow or Refuse for a tool call that changes data: `{ conversationId, callId, approve }`, answer 204 |
 
 ## AI shell API (project-standards #612)
@@ -25,6 +27,16 @@ The AI shell panel in every app (`features.aiShell`) calls this service from `ht
 - **Events** (`text/event-stream`, one JSON object per `data:` line): `start {conversationId}` (first; the shell needs the id to answer a confirmation while the stream is open), `text {delta}`, `tool_call {id, app, tool, input, readOnly, needsConfirmation}`, `tool_result {id, ok, summary}`, `limit {message}` (monthly budget reached), `error {message}`, `done {conversationId}`. A keep-alive comment is sent every 15 s.
 - **Confirmation.** A tool that is not read-only does not run until `POST /api/chat/confirm` approves it; the stream stays open meanwhile. No answer in 120 s, or a closed stream, counts as a refusal. Each call is made with client `ai-shell`, and the app writes its audit row.
 - Answers arrive per Claude response, not token by token (the Claude caller is not streaming yet).
+
+## Service callers (#53)
+
+An app's backend calls this service without a session cookie, with a bearer token of its own. Server to server only: no CORS, and a request with an `Origin` header is refused.
+
+- **Header.** `Authorization: Bearer <token>`. A missing, malformed or unknown token is 401.
+- **Storage.** `AI_SERVICE_TOKENS` holds `<caller>:<sha256-hex of the token>[:<app>+<app>]`, comma separated (for example `dev-career-portfolio:<hash>:cert-manager+dev-career-portfolio`). Only hashes are configured; the raw token stays in the caller's own secret store. The optional third part limits which apps' tools the caller may use (default: all). Empty: `/api/service` is off (404). The token is compared in constant time.
+- **Read only.** A caller sees only tools with `readOnlyHint` and a `:read` scope. Claude is offered only those, and a direct call to any other tool is 403 before an app is contacted. There is no confirmation flow on this path.
+- **Audit.** Calls are made for the owner (`AI_OWNER_ID`) with client `service:<caller>`, so each app's audit row names the caller. shared-ai logs one line per request (caller, route, tool, status; no token, input or answer). Chat turns write the usual `ai_usage` rows.
+- **Make a token (user step).** Generate 32 random bytes (for example `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`), keep it in the caller's secret store, and put only `sha256` of it in `AI_SERVICE_TOKENS` (for example `node -e "console.log(require('crypto').createHash('sha256').update(process.argv[1]).digest('hex'))" <token>`).
 
 ## Use the tools from Claude Code on the PC (MCP over SSH)
 

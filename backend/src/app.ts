@@ -1,6 +1,7 @@
 import express from 'express';
 
 import { type ChatDeps, createChatRouter } from './chat.js';
+import { createServiceRouter, type ServiceDeps } from './service.js';
 
 export type AppOptions = {
   /** Resolves when the database answers. */
@@ -9,10 +10,12 @@ export type AppOptions = {
   apps: () => string[];
   /** The AI shell's routes (#612). Left out, /api/chat answers 404. */
   chat?: ChatDeps;
+  /** The service-token caller API for app backends (#53). Left out, /api/service answers 404. */
+  service?: ServiceDeps;
 };
 
 /** The HTTP API: the health check and, when `chat` is given, the AI shell's /api/chat. */
-export function createApp({ ping, apps, chat }: AppOptions) {
+export function createApp({ ping, apps, chat, service }: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');
@@ -31,6 +34,7 @@ export function createApp({ ping, apps, chat }: AppOptions) {
   });
 
   if (chat) app.use('/api', createChatRouter(chat));
+  if (service) app.use('/api', createServiceRouter(service));
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Not found' });
