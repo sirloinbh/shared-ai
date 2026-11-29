@@ -43,7 +43,7 @@ export type ChatDeps = {
 const MAX_HISTORY_MESSAGES = 80;
 const SUMMARY_CHARS = 300;
 
-const BodySchema = z.object({
+export const BodySchema = z.object({
   conversationId: z.uuid().optional(),
   messages: z.array(z.object({ role: z.literal('user'), content: z.string().trim().min(1).max(8000) })).length(1),
   context: z.object({
@@ -70,7 +70,7 @@ export function todayInSeoul(now: Date): { date: string; weekday: string } {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, weekday: get('weekday') };
 }
 
-function systemPrompt(app: string, page: string, now: Date): string {
+export function systemPrompt(app: string, page: string, now: Date): string {
   const today = todayInSeoul(now);
   return [
     "You are the assistant of the owner of a personal app portfolio. You can read and change the owner's data in the apps through your tools.",
@@ -81,13 +81,13 @@ function systemPrompt(app: string, page: string, now: Date): string {
   ].join('\n');
 }
 
-const textOf = (message: Anthropic.Message) =>
+export const textOf = (message: Anthropic.Message) =>
   message.content
     .filter((b): b is Anthropic.TextBlock => b.type === 'text')
     .map((b) => b.text)
     .join('');
 
-function summaryOf(result: Anthropic.ToolResultBlockParam): string {
+export function summaryOf(result: Anthropic.ToolResultBlockParam): string {
   const text = typeof result.content === 'string' ? result.content : '';
   return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text;
 }

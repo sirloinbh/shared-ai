@@ -1,4 +1,5 @@
 import { type AppTarget, toolApps } from './apps.js';
+import { parseServiceCallers, type ServiceCaller } from './service-auth.js';
 
 const required = (env: NodeJS.ProcessEnv, key: string): string => {
   const value = env[key]?.trim();
@@ -44,6 +45,8 @@ export type ServerConfig = HubConfig & {
   authUrl: string | undefined;
   /** The root domain whose subdomains may call /api/chat from a browser (AI_ROOT_DOMAIN). Unset: no browser origin. */
   rootDomain: string | undefined;
+  /** Apps whose backends may call /api/service (AI_SERVICE_TOKENS, hashes only). Empty: the routes are off. */
+  serviceCallers: ServiceCaller[];
 };
 
 /** Reads the service settings from the environment. Every key is listed in .env.example. */
@@ -57,5 +60,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     model: env.CLAUDE_MODEL?.trim() || 'claude-opus-5-5',
     authUrl: env.AUTH_INTERNAL_URL?.trim() || undefined,
     rootDomain: env.AI_ROOT_DOMAIN?.trim().toLowerCase() || undefined,
+    serviceCallers: parseServiceCallers(env.AI_SERVICE_TOKENS),
   };
 }

@@ -1,0 +1,180 @@
+// The service-token caller API (#53): the same chat turn and the same tools as the AI shell, for an app's backend.
+//   POST /api/service/chat          one conversation turn as a server-sent event stream (events as in chat.ts)
+//   POST /api/service/tools/:tool   one tool call: { input } -> { result }; :tool is the hub name, e.g. cert_manager__list_earned_certifications
+// Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server only: no cookie, no CORS, and a request with
+// an Origin header (a browser) is refused. Only read-only tools are reachable: they are the only tools Claude is offered,
+// and a direct call to a tool that changes data is refused before any app is contacted. There is no confirmation flow.
+// Every call is made for the owner with client `service:<caller>`, so each app's audit row names the caller.
+import { randomUUID } from 'node:crypto';
+
+import type Anthropic from '@anthropic-ai/sdk';
+import express, { type Request, type Response, Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+
+import { BodySchema, summaryOf, systemPrompt, textOf } from './chat.js';
+import type { ChatStore } from './chat-store.js';
+import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
+import { runToolLoop, type ToolSource } from './loop.js';
+import { authenticateService, type ServiceCaller } from './service-auth.js';
+
+export type ServiceDeps = {
+  callers: readonly ServiceCaller[];
+  hub: ToolHub;
+  store: ChatStore;
+  /** Undefined while no Claude key is set: /chat answers 503. */
+  caller: ClaudeCaller | undefined;
+  owner: string;
+  model: string;
+  keepAliveMs?: number;
+  /** Requests per minute per client address, token or not (default 120). */
+  requestsPerMinute?: number;
+  newId?: () => string;
+  now?: () => Date;
+  /** One line per request: caller, route, tool, status. Never the token, the input, or the answer. */
+  log?: (line: string) => void;
+};
+
+/** A tool a service caller may use: it only reads (annotation and scope agree) and its app is allowed. */
+const readable = (tool: HubTool, caller: ServiceCaller) => tool.annotations.readOnlyHint && tool.scope.endsWith(':read') && (caller.apps === null || caller.apps.includes(tool.app));
+
+/** The hub as one caller sees it: read tools of its apps only. */
+function viewFor(hub: ToolHub, caller: ServiceCaller): ToolSource {
+  return {
+    list: () => hub.list().filter((tool) => readable(tool, caller)),
+    get: (name) => {
+      const tool = hub.get(name);
+      return tool && readable(tool, caller) ? tool : undefined;
+    },
+    call: (name, input, context) => {
+      const tool = hub.get(name);
+      if (!tool || !readable(tool, caller)) throw new ToolCallError(403, `Tool ${name} is not available to this caller`);
+      return hub.call(name, input, context);
+    },
+  };
+}
+
+export function createServiceRouter(deps: ServiceDeps): Router {
+  const router = Router();
+  const busy = new Set<string>();
+  const keepAliveMs = deps.keepAliveMs ?? 15_000;
+  const newId = deps.newId ?? randomUUID;
+  const log = deps.log ?? ((line: string) => console.log(line));
+  const note = (caller: string, route: string, status: number, tool?: string) => log(JSON.stringify({ service: 'call', caller, route, ...(tool ? { tool } : {}), status }));
+
+  // Before the token check, so guessing a token is throttled too.
+  router.use(
+    '/service',
+    rateLimit({
+      windowMs: 60_000,
+      limit: deps.requestsPerMinute ?? 120,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: (_req, res) => void res.status(429).json({ error: 'Too many requests' }),
+    }),
+  );
+  router.use('/service', (req, res, next) => {
+    // A browser sends Origin; this API is for backends only, so a browser (and any CORS use) is refused.
+    if (req.headers.origin) return void res.status(403).json({ error: 'This API is for backends only' });
+    if (req.method !== 'POST') return void res.status(405).set('Allow', 'POST').json({ error: 'Use POST' });
+    const caller = authenticateService(req.get('authorization'), deps.callers);
+    if (!caller) {
+      note('unknown', req.path, 401);
+      return void res.status(401).json({ error: 'Invalid service token' });
+    }
+    res.locals.caller = caller;
+    next();
+  });
+  router.use('/service', express.json({ limit: '32kb' }));
+
+  router.post('/service/tools/:tool', async (req: Request, res: Response) => {
+    const caller = res.locals.caller as ServiceCaller;
+    const name = String(req.params.tool);
+    const reply = (status: number, body: Record<string, unknown>) => {
+      note(caller.name, 'tools', status, name);
+      res.status(status).json(body);
+    };
+    const input = (req.body as { input?: unknown } | undefined)?.input;
+    if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) return reply(400, { error: 'input must be an object' });
+    const tool = deps.hub.get(name);
+    if (!tool) return reply(404, { error: `Unknown tool ${name}` });
+    if (!tool.annotations.readOnlyHint || !tool.scope.endsWith(':read')) return reply(403, { error: 'This tool changes data; service callers may only read' });
+    if (!readable(tool, caller)) return reply(403, { error: `Tool ${name} is not available to this caller` });
+    try {
+      const result = await viewFor(deps.hub, caller).call(name, input ?? {}, { client: `service:${caller.name}` });
+      return reply(200, { result });
+    } catch (err) {
+      if (err instanceof ToolCallError) return reply(err.status >= 400 && err.status < 600 ? err.status : 502, { error: err.message });
+      console.error(`service: tool call failed (${err instanceof Error ? err.name : 'unknown'})`);
+      return reply(500, { error: 'The tool call failed' });
+    }
+  });
+
+  router.post('/service/chat', async (req: Request, res: Response) => {
+    const caller = res.locals.caller as ServiceCaller;
+    const body = BodySchema.safeParse(req.body);
+    if (!body.success) return void (note(caller.name, 'chat', 400), res.status(400).json({ error: 'Invalid request' }));
+    if (!deps.caller) return void (note(caller.name, 'chat', 503), res.status(503).json({ error: 'The AI service has no Claude key yet' }));
+    const { messages: input, context } = body.data;
+
+    let conversationId = body.data.conversationId;
+    let history: Anthropic.MessageParam[] = [];
+    if (conversationId) {
+      const loaded = await deps.store.load(conversationId, deps.owner);
+      if (!loaded) return void (note(caller.name, 'chat', 404), res.status(404).json({ error: 'Unknown conversation' }));
+      history = loaded;
+    } else {
+      conversationId = newId();
+      await deps.store.create(conversationId, deps.owner);
+    }
+    if (history.length >= 80) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is too long: start a new one' }));
+    if (busy.has(conversationId)) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is still answering' }));
+    busy.add(conversationId);
+
+    note(caller.name, 'chat', 200);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
+    let closed = false;
+    const send = (event: Record<string, unknown>) => {
+      if (!closed) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    send({ type: 'start', conversationId });
+    const keepAlive = setInterval(() => !closed && res.write(': keep-alive\n\n'), keepAliveMs);
+    res.on('close', () => {
+      closed = true;
+    });
+
+    try {
+      const { messages } = await runToolLoop({
+        caller: deps.caller,
+        hub: viewFor(deps.hub, caller),
+        request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
+        firstApp: context.app,
+        context: { conversationId, app: context.app, page: context.page, client: `service:${caller.name}` },
+        // Only read tools are offered, so nothing asks; a tool that did would be refused.
+        approve: () => Promise.resolve(false),
+        hooks: {
+          onMessage: (message) => {
+            const delta = textOf(message);
+            if (delta) send({ type: 'text', delta });
+          },
+          onToolCall: (use, tool) => send({ type: 'tool_call', id: use.id, app: tool.app, tool: tool.tool, input: use.input, readOnly: true, needsConfirmation: false }),
+          onToolResult: (use, result) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: summaryOf(result) }),
+        },
+      });
+      await deps.store.save(conversationId, deps.owner, messages);
+      send({ type: 'done', conversationId });
+    } catch (err) {
+      if (err instanceof BudgetExceededError) send({ type: 'limit', message: 'The monthly AI limit is reached. It resets at the start of next month.' });
+      else {
+        console.error(`service chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);
+        send({ type: 'error', message: 'The assistant could not answer. Try again.' });
+      }
+    } finally {
+      clearInterval(keepAlive);
+      busy.delete(conversationId);
+      res.end();
+    }
+  });
+
+  return router;
+}

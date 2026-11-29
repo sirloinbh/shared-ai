@@ -24,6 +24,9 @@ export function claudeTools(tools: readonly HubTool[], firstApp?: string): Anthr
     });
 }
 
+/** The part of the hub a turn uses, so a caller can be given a filtered view (service callers see read tools only). */
+export type ToolSource = Pick<ToolHub, 'list' | 'get' | 'call'>;
+
 export type ToolLoopHooks = {
   /** Every Claude answer, as it arrives. */
   onMessage?: (message: Anthropic.Message) => void;
@@ -35,7 +38,7 @@ export type ToolLoopHooks = {
 
 export type ToolLoopOptions = {
   caller: ClaudeCaller;
-  hub: ToolHub;
+  hub: ToolSource;
   /** model, max_tokens, system, and the conversation so far (ending with the owner's message). */
   request: Omit<Anthropic.MessageCreateParamsNonStreaming, 'tools'>;
   context: RequestContext & { client: string };
@@ -78,7 +81,7 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<{ message: 
 }
 
 async function runTool(
-  hub: ToolHub,
+  hub: ToolSource,
   use: Anthropic.ToolUseBlock,
   client: string,
   approve: ToolLoopOptions['approve'],

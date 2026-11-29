@@ -36,6 +36,8 @@ services:
       # The AI shell (/api/chat) asks the shared sign-in who is calling, over the shared-auth network (#612).
       AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://shared-auth-api:3110}
       AI_ROOT_DOMAIN: ${AI_ROOT_DOMAIN:-daysofme.com}
+      # App backends that may call /api/service: <caller>:<token>[:<app>+<app>], comma separated (#53).
+      AI_SERVICE_TOKENS: ${AI_SERVICE_TOKENS:-}
     healthcheck:
       test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:3111/api/health']
       interval: 60s

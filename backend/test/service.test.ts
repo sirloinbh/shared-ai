@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import test from 'node:test';
+
+import type Anthropic from '@anthropic-ai/sdk';
+
+import { createApp } from '../src/app.js';
+import { ChatStore } from '../src/chat-store.js';
+import { ClaudeCaller, type MessagesClient } from '../src/claude.js';
+import { loadConfig } from '../src/config.js';
+import type { Db } from '../src/db.js';
+import { ToolHub } from '../src/hub.js';
+import { authenticateService, parseServiceCallers } from '../src/service-auth.js';
+import { createSigner } from '../src/signing.js';
+import { startFakeApp } from './fake-app.js';
+
+const OWNER = 'user-1';
+const TOKEN = 'test-token-for-dev-career-portfolio-0123456789';
+const OTHER = 'another-callers-token-abcdefghijklmnop';
+const BODY = { messages: [{ role: 'user', content: 'hi' }], context: { app: 'workout-memo', page: '/' } };
+
+function memoryDb(): Db {
+  const conversations = new Map<string, { owner: string; messages: unknown }>();
+  return {
+    query: async <R>(text: string, values: unknown[] = []) => {
+      if (/insert into chat_conversations/.test(text)) {
+        conversations.set(values[0] as string, { owner: values[1] as string, messages: JSON.parse(values[2] as string) });
+        return { rows: [] as R[] };
+      }
+      if (/select messages from chat_conversations/.test(text)) {
+        const row = conversations.get(values[0] as string);
+        return { rows: (row && row.owner === values[1] ? [{ messages: row.messages }] : []) as R[] };
+      }
+      if (/update chat_conversations/.test(text)) return { rows: [] as R[] };
+      if (/insert into ai_usage/.test(text)) return { rows: [] as R[] };
+      if (/sum\(input_tokens/.test(text)) return { rows: [{ total: '0' }] as R[] };
+      throw new Error(`unexpected query: ${text}`);
+    },
+  };
+}
+
+const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['stop_reason'] = 'end_turn') =>
+  ({ id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }) as Anthropic.Message;
+const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
+const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
+
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number } = {}) {
+  const pair = generateKeyPairSync('ed25519');
+  const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
+  const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
+  const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }], signer, owner: OWNER, log: () => {} });
+  await hub.refresh();
+  const db = memoryDb();
+  const answers = [...(options.answers ?? [])];
+  const requests: Anthropic.MessageCreateParamsNonStreaming[] = [];
+  const client: MessagesClient = {
+    messages: {
+      create: async (params) => {
+        requests.push(structuredClone(params));
+        const next = answers.shift();
+        if (!next) throw new Error('no scripted answer left');
+        return next;
+      },
+    },
+  };
+  const logs: string[] = [];
+  const server = createApp({
+    ping: async () => {},
+    apps: () => hub.apps(),
+    service: {
+      callers: parseServiceCallers(options.callers ?? `dev-career-portfolio:${TOKEN}`),
+      hub,
+      store: new ChatStore(db),
+      caller: new ClaudeCaller({ client, db, monthlyTokenLimit: 1000, log: () => {} }),
+      owner: OWNER,
+      model: 'claude-opus-5-5',
+      keepAliveMs: 60_000,
+      requestsPerMinute: options.requestsPerMinute,
+      newId: () => '11111111-1111-4111-8111-111111111111',
+      log: (line) => logs.push(line),
+    },
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (path: string, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${TOKEN}` }) =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  return {
+    app,
+    requests,
+    logs,
+    post,
+    close: async () => {
+      server.closeAllConnections();
+      server.close();
+      await app.close();
+    },
+  };
+}
+
+test('AI_SERVICE_TOKENS accepts caller:hash[:apps] entries and refuses bad ones without quoting them', () => {
+  assert.deepEqual(parseServiceCallers(undefined), []);
+  assert.deepEqual(parseServiceCallers('  '), []);
+  const [one, two] = parseServiceCallers(`a-app:${TOKEN}, b-app:${OTHER}:cert-manager+a-app`);
+  assert.equal(one?.name, 'a-app');
+  assert.equal(one?.apps, null);
+  assert.deepEqual(two?.apps, ['cert-manager', 'a-app']);
+  for (const bad of ['a-app', `A:${TOKEN}`, 'a-app:short', `a-app:${TOKEN}!`, `a-app:${TOKEN}:Bad+App`, `a-app:${TOKEN}:b:c`, `a:${TOKEN},a:${OTHER}`]) {
+    assert.throws(() => parseServiceCallers(bad), (err: Error) => /AI_SERVICE_TOKENS/.test(err.message) && !err.message.includes(TOKEN), bad);
+  }
+  // The server config reads the same key; empty means the routes are off.
+  assert.deepEqual(
+    loadConfig({ DATABASE_URL: 'postgres://x', AI_TOOLS_SIGNING_KEY: 'k', AI_MONTHLY_TOKEN_LIMIT: '1', AI_TOOL_APPS: 'a=http://a' }).serviceCallers,
+    [],
+  );
+});
+
+test('a token is matched by its hash; a wrong, partial or malformed header matches nobody', () => {
+  const callers = parseServiceCallers(`a-app:${TOKEN},b-app:${OTHER}`);
+  assert.equal(authenticateService(`Bearer ${TOKEN}`, callers)?.name, 'a-app');
+  assert.equal(authenticateService(`Bearer ${OTHER}`, callers)?.name, 'b-app');
+  for (const header of [undefined, '', TOKEN, `Bearer ${TOKEN}x`, `Bearer ${TOKEN.slice(1)}`, `bearer ${TOKEN}`, `Bearer  ${TOKEN}`, `Basic ${TOKEN}`, `Bearer ${TOKEN.toUpperCase()}`, 'Bearer ']) {
+    assert.equal(authenticateService(header, callers), null, String(header));
+  }
+  assert.equal(authenticateService(`Bearer ${TOKEN}`, []), null);
+});
+
+test('without a valid token, from a browser, or with another method nothing runs', async () => {
+  const s = await setup();
+  try {
+    const bad: Record<string, string>[] = [{}, { authorization: 'Bearer nope' }, { authorization: TOKEN }];
+    for (const headers of bad) {
+      const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} }, headers);
+      assert.equal(res.status, 401);
+      assert.deepEqual(await res.json(), { error: 'Invalid service token' });
+    }
+    assert.equal((await s.post('/api/service/chat', BODY, {})).status, 401);
+    assert.equal((await s.post('/api/service/tools/workout_memo__list_workouts', {}, { authorization: `Bearer ${TOKEN}`, origin: 'https://evil.test' })).status, 403);
+    assert.equal(s.app.state.calls.length, 0);
+    assert.equal(s.requests.length, 0);
+    assert.ok(s.logs.every((line) => !line.includes(TOKEN)));
+  } finally {
+    await s.close();
+  }
+});
+
+test('a read tool runs for the owner with client service:<caller> and only its own scope', async () => {
+  const s = await setup();
+  try {
+    const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: { from: '2026-01-01', to: '2026-01-31' } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { result: { tool: 'list_workouts', echo: { from: '2026-01-01', to: '2026-01-31' } } });
+    assert.deepEqual(s.app.state.calls[0]?.caller, { owner: OWNER, client: 'service:dev-career-portfolio', scopes: ['workout-memo:read'] });
+    assert.deepEqual(JSON.parse(s.logs.at(-1) ?? ''), { service: 'call', caller: 'dev-career-portfolio', route: 'tools', tool: 'workout_memo__list_workouts', status: 200 });
+  } finally {
+    await s.close();
+  }
+});
+
+test('a tool that changes data is refused before the app is contacted; unknown tools and bad input too', async () => {
+  const s = await setup();
+  try {
+    const write = await s.post('/api/service/tools/workout_memo__add_workout', { input: { date: '2026-01-01' } });
+    assert.equal(write.status, 403);
+    assert.match(((await write.json()) as { error: string }).error, /only read/);
+    assert.equal((await s.post('/api/service/tools/workout_memo__nothing', {})).status, 404);
+    assert.equal((await s.post('/api/service/tools/workout_memo__list_workouts', { input: [1] })).status, 400);
+    assert.equal((await s.post('/api/service/tools/workout_memo__list_workouts', { input: 'x' })).status, 400);
+    assert.equal(s.app.state.calls.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a caller limited to other apps cannot use this app\'s tools', async () => {
+  const s = await setup({ callers: `dev-career-portfolio:${TOKEN}:cert-manager` });
+  try {
+    const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
+    assert.equal(res.status, 403);
+    assert.equal(s.app.state.calls.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an app error keeps its status and message', async () => {
+  const s = await setup();
+  try {
+    s.app.state.down = true;
+    const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
+    assert.equal(res.status, 503);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a chat turn streams, offers Claude only read tools, runs one, and never asks for confirmation', async () => {
+  const s = await setup({ answers: [message([text('Checking.'), toolUse('t1', 'workout_memo__list_workouts', { from: '2026-01-01', to: '2026-01-31' })], 'tool_use'), message([text('Done.')])] });
+  try {
+    const res = await s.post('/api/service/chat', BODY);
+    assert.equal(res.status, 200);
+    const events = (await res.text())
+      .split('\n\n')
+      .filter((b) => b.startsWith('data: '))
+      .map((b) => JSON.parse(b.slice(6)) as { type: string; [k: string]: unknown });
+    assert.deepEqual(events.map((e) => e.type), ['start', 'text', 'tool_call', 'tool_result', 'text', 'done']);
+    assert.equal(events.find((e) => e.type === 'tool_call')?.needsConfirmation, false);
+    assert.deepEqual((s.requests[0]?.tools ?? []).map((t) => ('name' in t ? t.name : '')), ['workout_memo__list_workouts']);
+    assert.equal(s.app.state.calls[0]?.caller.client, 'service:dev-career-portfolio');
+  } finally {
+    await s.close();
+  }
+});
+
+test('Claude asking for a write tool anyway is refused and the app is not called', async () => {
+  const s = await setup({ answers: [message([toolUse('t1', 'workout_memo__add_workout', { date: '2026-01-01' })], 'tool_use'), message([text('Could not.')])] });
+  try {
+    const raw = await (await s.post('/api/service/chat', BODY)).text();
+    assert.match(raw, /"type":"tool_result","id":"t1","ok":false/);
+    assert.equal(s.app.state.calls.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the chat body is checked and an unknown conversation is 404', async () => {
+  const s = await setup();
+  try {
+    assert.equal((await s.post('/api/service/chat', { messages: [] })).status, 400);
+    assert.equal((await s.post('/api/service/chat', { ...BODY, conversationId: '22222222-2222-4222-8222-222222222222' })).status, 404);
+  } finally {
+    await s.close();
+  }
+});
+
+test('without service callers the routes do not exist', async () => {
+  const server = createApp({ ping: async () => {}, apps: () => [] }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/service/chat`, { method: 'POST' });
+    assert.equal(res.status, 404);
+  } finally {
+    server.close();
+  }
+});
+
+test('a client address that sends too many requests, valid token or not, gets 429 with Retry-After', async () => {
+  const s = await setup({ requestsPerMinute: 3 });
+  try {
+    for (let i = 0; i < 3; i++) assert.equal((await s.post('/api/service/tools/workout_memo__list_workouts', {}, { authorization: 'Bearer guess' })).status, 401);
+    const limited = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+    assert.equal(s.app.state.calls.length, 0);
+  } finally {
+    await s.close();
+  }
+});
