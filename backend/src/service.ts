@@ -9,13 +9,13 @@ import { randomUUID } from 'node:crypto';
 
 import type Anthropic from '@anthropic-ai/sdk';
 import express, { type Request, type Response, Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 
 import { BodySchema, summaryOf, systemPrompt, textOf } from './chat.js';
 import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { runToolLoop, type ToolSource } from './loop.js';
-import { rateLimit } from './rate-limit.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
 
 export type ServiceDeps = {
@@ -63,7 +63,16 @@ export function createServiceRouter(deps: ServiceDeps): Router {
   const note = (caller: string, route: string, status: number, tool?: string) => log(JSON.stringify({ service: 'call', caller, route, ...(tool ? { tool } : {}), status }));
 
   // Before the token check, so guessing a token is throttled too.
-  router.use('/service', rateLimit({ limit: deps.requestsPerMinute ?? 120 }));
+  router.use(
+    '/service',
+    rateLimit({
+      windowMs: 60_000,
+      limit: deps.requestsPerMinute ?? 120,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      handler: (_req, res) => void res.status(429).json({ error: 'Too many requests' }),
+    }),
+  );
   router.use('/service', (req, res, next) => {
     // A browser sends Origin; this API is for backends only, so a browser (and any CORS use) is refused.
     if (req.headers.origin) return void res.status(403).json({ error: 'This API is for backends only' });

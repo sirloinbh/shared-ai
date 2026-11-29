@@ -256,19 +256,3 @@ test('a client address that sends too many requests, valid token or not, gets 42
     await s.close();
   }
 });
-
-test('the limiter counts per window and forgets old windows', async () => {
-  const { rateLimit } = await import('../src/rate-limit.js');
-  let time = 0;
-  const handler = rateLimit({ limit: 2, windowMs: 1000, now: () => time });
-  const run = () => {
-    const out = { status: 200, next: false };
-    handler({ ip: '1.2.3.4' } as never, { set: () => undefined, status: (c: number) => ({ json: () => void (out.status = c) }) } as never, () => void (out.next = true));
-    return out;
-  };
-  assert.equal(run().next, true);
-  assert.equal(run().next, true);
-  assert.equal(run().status, 429);
-  time = 1000;
-  assert.equal(run().next, true);
-});
