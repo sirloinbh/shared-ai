@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
@@ -18,7 +18,6 @@ import { startFakeApp } from './fake-app.js';
 const OWNER = 'user-1';
 const TOKEN = 'test-token-for-dev-career-portfolio-0123456789';
 const OTHER = 'another-callers-token-abcdefghijklmnop';
-const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const BODY = { messages: [{ role: 'user', content: 'hi' }], context: { app: 'workout-memo', page: '/' } };
 
 function memoryDb(): Db {
@@ -70,7 +69,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
     ping: async () => {},
     apps: () => hub.apps(),
     service: {
-      callers: parseServiceCallers(options.callers ?? `dev-career-portfolio:${sha(TOKEN)}`),
+      callers: parseServiceCallers(options.callers ?? `dev-career-portfolio:${TOKEN}`),
       hub,
       store: new ChatStore(db),
       caller: new ClaudeCaller({ client, db, monthlyTokenLimit: 1000, log: () => {} }),
@@ -102,12 +101,12 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
 test('AI_SERVICE_TOKENS accepts caller:hash[:apps] entries and refuses bad ones without quoting them', () => {
   assert.deepEqual(parseServiceCallers(undefined), []);
   assert.deepEqual(parseServiceCallers('  '), []);
-  const [one, two] = parseServiceCallers(`a-app:${sha('x')}, b-app:${sha('y')}:cert-manager+a-app`);
+  const [one, two] = parseServiceCallers(`a-app:${TOKEN}, b-app:${OTHER}:cert-manager+a-app`);
   assert.equal(one?.name, 'a-app');
   assert.equal(one?.apps, null);
   assert.deepEqual(two?.apps, ['cert-manager', 'a-app']);
-  for (const bad of ['a-app', `A:${sha('x')}`, 'a-app:short', `a-app:${sha('x').toUpperCase()}`, `a-app:${sha('x')}:Bad+App`, `a-app:${sha('x')}:b:c`, `a:${sha('x')},a:${sha('y')}`]) {
-    assert.throws(() => parseServiceCallers(bad), (err: Error) => /AI_SERVICE_TOKENS/.test(err.message) && !err.message.includes(sha('x')), bad);
+  for (const bad of ['a-app', `A:${TOKEN}`, 'a-app:short', `a-app:${TOKEN}!`, `a-app:${TOKEN}:Bad+App`, `a-app:${TOKEN}:b:c`, `a:${TOKEN},a:${OTHER}`]) {
+    assert.throws(() => parseServiceCallers(bad), (err: Error) => /AI_SERVICE_TOKENS/.test(err.message) && !err.message.includes(TOKEN), bad);
   }
   // The server config reads the same key; empty means the routes are off.
   assert.deepEqual(
@@ -117,10 +116,10 @@ test('AI_SERVICE_TOKENS accepts caller:hash[:apps] entries and refuses bad ones 
 });
 
 test('a token is matched by its hash; a wrong, partial or malformed header matches nobody', () => {
-  const callers = parseServiceCallers(`a-app:${sha(TOKEN)},b-app:${sha(OTHER)}`);
+  const callers = parseServiceCallers(`a-app:${TOKEN},b-app:${OTHER}`);
   assert.equal(authenticateService(`Bearer ${TOKEN}`, callers)?.name, 'a-app');
   assert.equal(authenticateService(`Bearer ${OTHER}`, callers)?.name, 'b-app');
-  for (const header of [undefined, '', TOKEN, `Bearer ${TOKEN}x`, `Bearer ${TOKEN.slice(1)}`, `bearer ${TOKEN}`, `Bearer  ${TOKEN}`, `Basic ${TOKEN}`, `Bearer ${sha(TOKEN)}`, 'Bearer ']) {
+  for (const header of [undefined, '', TOKEN, `Bearer ${TOKEN}x`, `Bearer ${TOKEN.slice(1)}`, `bearer ${TOKEN}`, `Bearer  ${TOKEN}`, `Basic ${TOKEN}`, `Bearer ${TOKEN.toUpperCase()}`, 'Bearer ']) {
     assert.equal(authenticateService(header, callers), null, String(header));
   }
   assert.equal(authenticateService(`Bearer ${TOKEN}`, []), null);
@@ -174,7 +173,7 @@ test('a tool that changes data is refused before the app is contacted; unknown t
 });
 
 test('a caller limited to other apps cannot use this app\'s tools', async () => {
-  const s = await setup({ callers: `dev-career-portfolio:${sha(TOKEN)}:cert-manager` });
+  const s = await setup({ callers: `dev-career-portfolio:${TOKEN}:cert-manager` });
   try {
     const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
     assert.equal(res.status, 403);
