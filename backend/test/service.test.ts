@@ -46,7 +46,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[] } = {}) {
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -77,6 +77,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[] 
       owner: OWNER,
       model: 'claude-opus-5-5',
       keepAliveMs: 60_000,
+      requestsPerMinute: options.requestsPerMinute,
       newId: () => '11111111-1111-4111-8111-111111111111',
       log: (line) => logs.push(line),
     },
@@ -242,4 +243,33 @@ test('without service callers the routes do not exist', async () => {
   } finally {
     server.close();
   }
+});
+
+test('a client address that sends too many requests, valid token or not, gets 429 with Retry-After', async () => {
+  const s = await setup({ requestsPerMinute: 3 });
+  try {
+    for (let i = 0; i < 3; i++) assert.equal((await s.post('/api/service/tools/workout_memo__list_workouts', {}, { authorization: 'Bearer guess' })).status, 401);
+    const limited = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+    assert.equal(s.app.state.calls.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the limiter counts per window and forgets old windows', async () => {
+  const { rateLimit } = await import('../src/rate-limit.js');
+  let time = 0;
+  const handler = rateLimit({ limit: 2, windowMs: 1000, now: () => time });
+  const run = () => {
+    const out = { status: 200, next: false };
+    handler({ ip: '1.2.3.4' } as never, { set: () => undefined, status: (c: number) => ({ json: () => void (out.status = c) }) } as never, () => void (out.next = true));
+    return out;
+  };
+  assert.equal(run().next, true);
+  assert.equal(run().next, true);
+  assert.equal(run().status, 429);
+  time = 1000;
+  assert.equal(run().next, true);
 });

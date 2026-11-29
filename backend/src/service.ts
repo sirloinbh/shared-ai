@@ -15,6 +15,7 @@ import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { runToolLoop, type ToolSource } from './loop.js';
+import { rateLimit } from './rate-limit.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
 
 export type ServiceDeps = {
@@ -26,6 +27,8 @@ export type ServiceDeps = {
   owner: string;
   model: string;
   keepAliveMs?: number;
+  /** Requests per minute per client address, token or not (default 120). */
+  requestsPerMinute?: number;
   newId?: () => string;
   now?: () => Date;
   /** One line per request: caller, route, tool, status. Never the token, the input, or the answer. */
@@ -59,6 +62,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
   const log = deps.log ?? ((line: string) => console.log(line));
   const note = (caller: string, route: string, status: number, tool?: string) => log(JSON.stringify({ service: 'call', caller, route, ...(tool ? { tool } : {}), status }));
 
+  // Before the token check, so guessing a token is throttled too.
+  router.use('/service', rateLimit({ limit: deps.requestsPerMinute ?? 120 }));
   router.use('/service', (req, res, next) => {
     // A browser sends Origin; this API is for backends only, so a browser (and any CORS use) is refused.
     if (req.headers.origin) return void res.status(403).json({ error: 'This API is for backends only' });
