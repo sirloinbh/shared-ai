@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import test from 'node:test';
 
+import { REGISTRY_APPS } from '../src/apps.generated.js';
 import { toolApps } from '../src/apps.js';
 import { hubToolName, parseToolList, ToolCallError, ToolHub } from '../src/hub.js';
 import { createSigner, pemFromEnv, TOKEN_SECONDS } from '../src/signing.js';
@@ -49,8 +50,10 @@ test('hub tool names carry the app prefix in snake_case', () => {
 });
 
 test('the default app list is the registry apps at <app>-api:<api port>, and AI_TOOL_APPS overrides it', () => {
+  // The registry list is generated centrally and grows with each new app, so compare with it, not a fixed count.
   const apps = toolApps({});
-  assert.equal(apps.length, 8);
+  assert.ok(apps.length > 0);
+  assert.deepEqual(apps, REGISTRY_APPS.map(([name, port]) => ({ name, url: `http://${name}-api:${port}` })));
   assert.deepEqual(apps[0], { name: 'workout-memo', url: 'http://workout-memo-api:3101' });
   assert.deepEqual(toolApps({ AI_TOOL_APPS: 'workout-memo=http://127.0.0.1:9/' }), [{ name: 'workout-memo', url: 'http://127.0.0.1:9' }]);
   assert.throws(() => toolApps({ AI_TOOL_APPS: 'workout-memo' }), /bad entry/);
