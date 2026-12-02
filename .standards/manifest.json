@@ -1,5 +1,5 @@
 {
-  "centralSha": "3865dab7667b9625cb5759f13a137c13d206d856",
+  "centralSha": "7322543b128d9b2be6d2cfcede0ce3a42b380869",
   "profile": "service",
   "project": null,
   "files": {
@@ -204,7 +204,7 @@
     },
     "backend/src/apps.generated.ts": {
       "mode": "full",
-      "sha256": "1dfe0b0725a188747996aa89efa7d8bbee9ae287187d9fc9d97ff5ccacd9b973",
+      "sha256": "3cc31aa35133ffa4ce017904dd8c90b356578b7d19ec8deeace492b7fa36b241",
       "source": "scripts/lib/generated.mjs"
     },
     "backend/test/standard/audit.ts": {
