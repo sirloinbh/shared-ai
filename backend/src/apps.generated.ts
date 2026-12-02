@@ -9,4 +9,5 @@ export const REGISTRY_APPS: readonly (readonly [string, number])[] = [
   ['cert-manager', 3106],
   ['plan-routine', 3107],
   ['dev-career-portfolio', 3108],
+  ['mock-trading', 3113],
 ];
