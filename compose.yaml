@@ -51,7 +51,8 @@ services:
       default: {}
       # The hub reads each app's /internal/tools at http://<app>-api:<api port> on this network. Apps join it
       # with the alias <app>-api; it is never published through the proxy.
-      shared-ai: {}
+      # App backends call the service API (/api/service) at http://shared-ai-api:3111 on this network (#61).
+      shared-ai: { aliases: [shared-ai-api] }
       shared-auth: {}
 networks:
   # Created by the shared-auth compose project, which starts first. Locally, once: docker network create shared-auth
