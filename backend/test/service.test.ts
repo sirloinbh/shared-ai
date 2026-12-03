@@ -256,3 +256,37 @@ test('a client address that sends too many requests, valid token or not, gets 42
     await s.close();
   }
 });
+
+test('a write tool runs only for a caller whose entry names it, with the write scope, and is not offered to Claude', async () => {
+  const s = await setup({ callers: `dev-career-portfolio:${TOKEN}::workout_memo__add_workout,other-app:${OTHER}` });
+  try {
+    const ok = await s.post('/api/service/tools/workout_memo__add_workout', { input: { date: '2026-01-01' } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(s.app.state.calls[0]?.caller, { owner: OWNER, client: 'service:dev-career-portfolio', scopes: ['workout-memo:write'] });
+    // Another caller with no write list still gets 403, before the app is contacted.
+    const other = await s.post('/api/service/tools/workout_memo__add_workout', { input: { date: '2026-01-01' } }, { authorization: `Bearer ${OTHER}` });
+    assert.equal(other.status, 403);
+    assert.equal(s.app.state.calls.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a write list names exact hub tools, and a named write tool of a disallowed app is still refused', async () => {
+  const [caller] = parseServiceCallers(`a-app:${TOKEN}:cert-manager:cert_manager__create_thing+dev_career_portfolio__create_application`);
+  assert.deepEqual(caller?.apps, ['cert-manager']);
+  assert.deepEqual(caller?.writes, ['cert_manager__create_thing', 'dev_career_portfolio__create_application']);
+  assert.deepEqual(parseServiceCallers(`a-app:${TOKEN}`)[0]?.writes, []);
+  assert.equal(parseServiceCallers(`a-app:${TOKEN}::x_y__add_z`)[0]?.apps, null);
+  for (const bad of [`a-app:${TOKEN}::add_workout`, `a-app:${TOKEN}:x:Bad__tool`, `a-app:${TOKEN}:x:a_b__c_d:extra`]) {
+    assert.throws(() => parseServiceCallers(bad), (err: Error) => /AI_SERVICE_TOKENS/.test(err.message) && !err.message.includes(TOKEN), bad);
+  }
+  const s = await setup({ callers: `dev-career-portfolio:${TOKEN}:cert-manager:workout_memo__add_workout` });
+  try {
+    const res = await s.post('/api/service/tools/workout_memo__add_workout', { input: { date: '2026-01-01' } });
+    assert.equal(res.status, 403);
+    assert.equal(s.app.state.calls.length, 0);
+  } finally {
+    await s.close();
+  }
+});
