@@ -30,7 +30,7 @@ The AI shell panel in every app (`features.aiShell`) calls this service from `ht
 
 ## Service callers (#53)
 
-An app's backend calls this service without a session cookie, with a bearer token of its own. Server to server only: no CORS, and a request with an `Origin` header is refused.
+An app's backend calls this service without a session cookie, with a bearer token of its own, at `http://shared-ai-api:3111` on the private Docker network `shared-ai` (the API container has that alias). Server to server only: no CORS, and a request with an `Origin` header is refused.
 
 - **Header.** `Authorization: Bearer <token>`. A missing, malformed or unknown token is 401.
 - **Storage.** `AI_SERVICE_TOKENS` holds `<caller>:<token>[:<app>+<app>[:<write tool>+<write tool>]]`, comma separated (for example `dev-career-portfolio:<token>:cert-manager+dev-career-portfolio`). It is a secret like the other keys: set it in `.env` on the server (SSM, ADR-0014) and never write it into the repository, logs or chat. The caller keeps the same token in its own secret store. The token is 32 to 256 characters from `A-Z a-z 0-9 . _ ~ + / = -`. The optional third part limits which apps' tools the caller may use (default: all). Empty: `/api/service` is off (404). A digest of each token is made at start; a request's token is digested and compared with every one in constant time (fixed-length digests, so length does not leak), and each client address is limited to 120 requests a minute on these routes (429 with `Retry-After`).
