@@ -42,6 +42,18 @@ export const MIGRATIONS: readonly { id: string; sql: string }[] = [
       create index chat_conversations_owner on chat_conversations (owner, updated_at desc);
     `,
   },
+  {
+    // #1316: one stored cross-app review per week (Monday to Sunday, Seoul dates).
+    id: '003_weekly_reviews',
+    sql: `
+      create table weekly_reviews (
+        week_start date primary key,
+        week_end date not null,
+        body text not null,
+        created_at timestamptz not null default now()
+      );
+    `,
+  },
 ];
 
 type Client = Db & { release: () => void };
