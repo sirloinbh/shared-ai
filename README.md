@@ -16,6 +16,8 @@ One AI service for every daysofme app ([ADR-0017](https://github.com/sirloinbh/p
 | `POST /api/chat` | One AI shell turn, answered as a server-sent event stream (below). Needs the shared sign-in session of the owner, the header `X-Requested-With: ai-shell`, and a Claude key |
 | `POST /api/service/chat` | The same turn as `/api/chat` for an app's backend, with a service token (below). Read-only tools only, no confirmation |
 | `POST /api/service/tools/:tool` | One read-only tool called directly by an app's backend: `{ input }` answers `{ result }`. `:tool` is the hub name, for example `cert_manager__list_earned_certifications` |
+| `POST /api/chat/capture` | Quick capture (project-standards #1313): `{ text, context?: { app } }` answers `{ captureId, proposals: [{ id, app, tool, input }], note }`. Claude is asked once with the tools that change data only; nothing runs. Same access as `/api/chat` (its CORS and header guard cover it) |
+| `POST /api/chat/capture/confirm` | `{ captureId, approve: [id] }` runs only the approved proposals, with the inputs kept here, and answers `{ results: [{ id, ok, summary }] }`. One answer per capture; proposals expire after 10 minutes (kept in memory, lost on restart). Calls use client `capture` |
 | `POST /api/chat/confirm` | The owner's Allow or Refuse for a tool call that changes data: `{ conversationId, callId, approve }`, answer 204 |
 
 ## AI shell API (project-standards #612)
