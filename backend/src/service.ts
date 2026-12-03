@@ -2,8 +2,9 @@
 //   POST /api/service/chat          one conversation turn as a server-sent event stream (events as in chat.ts)
 //   POST /api/service/tools/:tool   one tool call: { input } -> { result }; :tool is the hub name, e.g. cert_manager__list_earned_certifications
 // Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server only: no cookie, no CORS, and a request with
-// an Origin header (a browser) is refused. Only read-only tools are reachable: they are the only tools Claude is offered,
-// and a direct call to a tool that changes data is refused before any app is contacted. There is no confirmation flow.
+// an Origin header (a browser) is refused. Only read-only tools are reachable, except the write tools an entry of
+// AI_SERVICE_TOKENS names for its caller: Claude is only ever offered read tools, and a direct call to any other tool
+// that changes data is refused before any app is contacted. There is no confirmation flow.
 // Every call is made for the owner with client `service:<caller>`, so each app's audit row names the caller.
 import { randomUUID } from 'node:crypto';
 
@@ -37,6 +38,9 @@ export type ServiceDeps = {
 
 /** A tool a service caller may use: it only reads (annotation and scope agree) and its app is allowed. */
 const readable = (tool: HubTool, caller: ServiceCaller) => tool.annotations.readOnlyHint && tool.scope.endsWith(':read') && (caller.apps === null || caller.apps.includes(tool.app));
+
+/** A write tool this caller may call directly: its hub name is on the caller's write list and its app is allowed. */
+const writable = (name: string, tool: HubTool, caller: ServiceCaller) => tool.scope.endsWith(':write') && caller.writes.includes(name) && (caller.apps === null || caller.apps.includes(tool.app));
 
 /** The hub as one caller sees it: read tools of its apps only. */
 function viewFor(hub: ToolHub, caller: ServiceCaller): ToolSource {
@@ -98,10 +102,13 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) return reply(400, { error: 'input must be an object' });
     const tool = deps.hub.get(name);
     if (!tool) return reply(404, { error: `Unknown tool ${name}` });
-    if (!tool.annotations.readOnlyHint || !tool.scope.endsWith(':read')) return reply(403, { error: 'This tool changes data; service callers may only read' });
-    if (!readable(tool, caller)) return reply(403, { error: `Tool ${name} is not available to this caller` });
+    // A write tool runs only when it is on this caller's write list; every other tool that changes data is refused.
+    const write = !tool.annotations.readOnlyHint || !tool.scope.endsWith(':read');
+    if (write && !writable(name, tool, caller)) return reply(403, { error: 'This tool changes data; service callers may only read' });
+    if (!write && !readable(tool, caller)) return reply(403, { error: `Tool ${name} is not available to this caller` });
     try {
-      const result = await viewFor(deps.hub, caller).call(name, input ?? {}, { client: `service:${caller.name}` });
+      // A write call asks for the write scope only; the app checks it and writes the audit row with client service:<caller>.
+      const result = write ? await deps.hub.call(name, input ?? {}, { client: `service:${caller.name}`, scopes: [tool.scope] }) : await viewFor(deps.hub, caller).call(name, input ?? {}, { client: `service:${caller.name}` });
       return reply(200, { result });
     } catch (err) {
       if (err instanceof ToolCallError) return reply(err.status >= 400 && err.status < 600 ? err.status : 502, { error: err.message });
