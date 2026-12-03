@@ -12,7 +12,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import express, { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { allowedOrigin, summaryOf, textOf, todayInSeoul } from './chat.js';
+import { browserGuard, summaryOf, textOf, todayInSeoul } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { claudeTools } from './loop.js';
@@ -59,21 +59,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
   const ttlMs = deps.ttlMs ?? 10 * 60_000;
   const newId = deps.newId ?? randomUUID;
 
-  router.use('/capture', (req, res, next) => {
-    const origin = req.headers.origin;
-    const allowed = allowedOrigin(origin, deps.rootDomain);
-    if (origin && !allowed) return void res.status(403).json({ error: 'This origin may not use the AI service' });
-    if (allowed) {
-      res.set({ 'Access-Control-Allow-Origin': allowed, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' });
-      if (req.method === 'OPTIONS') {
-        res.set({ 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'content-type, x-requested-with', 'Access-Control-Max-Age': '600' });
-        return void res.status(204).end();
-      }
-    }
-    if (req.method !== 'POST') return void res.status(405).set('Allow', 'POST, OPTIONS').json({ error: 'Use POST' });
-    if (req.get('x-requested-with') !== 'ai-shell') return void res.status(403).json({ error: 'Missing X-Requested-With header' });
-    next();
-  });
+  router.use('/capture', browserGuard(deps.rootDomain));
   router.use('/capture', express.json({ limit: '16kb' }));
 
   async function owner(req: Request, res: Response): Promise<string | null> {

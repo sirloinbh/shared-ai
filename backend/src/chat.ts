@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type Anthropic from '@anthropic-ai/sdk';
-import express, { type Request, type Response, Router } from 'express';
+import express, { type Request, type RequestHandler, type Response, Router } from 'express';
 import { z } from 'zod';
 
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
@@ -63,6 +63,25 @@ export function allowedOrigin(origin: string | undefined, rootDomain: string | u
   return match && match[2] === rootDomain && match[1] !== 'ai' ? origin : null;
 }
 
+/** CORS for <label>.<root domain> with credentials, and the CSRF header guard, for the POST-only routes of the browser APIs. */
+export function browserGuard(rootDomain: string | undefined): RequestHandler {
+  return (req, res, next) => {
+    const origin = req.headers.origin;
+    const allowed = allowedOrigin(origin, rootDomain);
+    if (origin && !allowed) return void res.status(403).json({ error: 'This origin may not use the AI service' });
+    if (allowed) {
+      res.set({ 'Access-Control-Allow-Origin': allowed, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' });
+      if (req.method === 'OPTIONS') {
+        res.set({ 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'content-type, x-requested-with', 'Access-Control-Max-Age': '600' });
+        return void res.status(204).end();
+      }
+    }
+    if (req.method !== 'POST') return void res.status(405).set('Allow', 'POST, OPTIONS').json({ error: 'Use POST' });
+    if (req.get('x-requested-with') !== 'ai-shell') return void res.status(403).json({ error: 'Missing X-Requested-With header' });
+    next();
+  };
+}
+
 /** The date in the owner's time zone (Asia/Seoul), as YYYY-MM-DD and the weekday. */
 export function todayInSeoul(now: Date): { date: string; weekday: string } {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'long' }).formatToParts(now);
@@ -101,21 +120,7 @@ export function createChatRouter(deps: ChatDeps): Router {
   const newId = deps.newId ?? randomUUID;
 
   // CORS and the CSRF header guard, for both routes.
-  router.use('/chat', (req, res, next) => {
-    const origin = req.headers.origin;
-    const allowed = allowedOrigin(origin, deps.rootDomain);
-    if (origin && !allowed) return void res.status(403).json({ error: 'This origin may not use the AI service' });
-    if (allowed) {
-      res.set({ 'Access-Control-Allow-Origin': allowed, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' });
-      if (req.method === 'OPTIONS') {
-        res.set({ 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'content-type, x-requested-with', 'Access-Control-Max-Age': '600' });
-        return void res.status(204).end();
-      }
-    }
-    if (req.method !== 'POST') return void res.status(405).set('Allow', 'POST, OPTIONS').json({ error: 'Use POST' });
-    if (req.get('x-requested-with') !== 'ai-shell') return void res.status(403).json({ error: 'Missing X-Requested-With header' });
-    next();
-  });
+  router.use('/chat', browserGuard(deps.rootDomain));
   router.use('/chat', express.json({ limit: '32kb' }));
 
   /** The signed-in owner, or null after the error answer is sent. */
