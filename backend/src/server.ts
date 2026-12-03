@@ -25,7 +25,7 @@ const chat = config.authUrl
 if (!chat) console.error('WARNING: AUTH_INTERNAL_URL is not set, so /api/chat is off');
 else if (config.owner === 'owner') console.error('WARNING: AI_OWNER_ID is not set, so no one may use /api/chat');
 
-const capture = chat ? { session: chat.session, caller, hub, owner: config.owner, model: config.model, rootDomain: config.rootDomain } : undefined;
+const capture = chat ? { session: chat.session, caller, hub, owner: config.owner, model: config.model } : undefined;
 
 // App backends call /api/service with a bearer token; only the token hashes are configured (#53).
 const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model } : undefined;

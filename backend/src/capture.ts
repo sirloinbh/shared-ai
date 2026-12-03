@@ -1,18 +1,19 @@
 // Quick capture (#1313): one sentence becomes proposed tool calls in the right apps, and nothing is written until the
 // owner confirms.
-//   POST /api/capture          { text, context? }            -> { captureId, proposals: [{ id, app, tool, input }], note }
-//   POST /api/capture/confirm  { captureId, approve: [id…] } -> { results: [{ id, ok, summary }] }
+//   POST /api/chat/capture          { text, context? }            -> { captureId, proposals: [{ id, app, tool, input }], note }
+//   POST /api/chat/capture/confirm  { captureId, approve: [id…] } -> { results: [{ id, ok, summary }] }
 // Claude is asked once, with the tools that change data only; the proposals are kept here (in memory, a few minutes) and
 // are not run. The confirm call runs just the proposals the owner approved, with the inputs stored here, so the browser
-// cannot change what runs. Access is the same as the AI shell: the owner's shared session, CORS for <app>.<root domain>,
-// and the header `X-Requested-With: ai-shell`.
+// cannot change what runs. The routes live under /api/chat so the AI shell's guard covers them (CORS for
+// <app>.<root domain> with credentials, POST only, the header `X-Requested-With: ai-shell`, a 32 kb JSON body); the
+// owner's shared session is checked here. They are mounted only together with the chat router.
 import { randomUUID } from 'node:crypto';
 
 import type Anthropic from '@anthropic-ai/sdk';
-import express, { type Request, type Response, Router } from 'express';
+import { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { browserGuard, summaryOf, textOf, todayInSeoul } from './chat.js';
+import { summaryOf, textOf, todayInSeoul } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { claudeTools } from './loop.js';
@@ -25,7 +26,6 @@ export type CaptureDeps = {
   hub: ToolHub;
   owner: string;
   model: string;
-  rootDomain: string | undefined;
   /** How long proposals wait for the owner (default 10 minutes). */
   ttlMs?: number;
   newId?: () => string;
@@ -59,8 +59,6 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
   const ttlMs = deps.ttlMs ?? 10 * 60_000;
   const newId = deps.newId ?? randomUUID;
 
-  router.use('/capture', browserGuard(deps.rootDomain));
-  router.use('/capture', express.json({ limit: '16kb' }));
 
   async function owner(req: Request, res: Response): Promise<string | null> {
     const result = await deps.session(req.headers.cookie);
@@ -71,7 +69,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
     return null;
   }
 
-  router.post('/capture', async (req, res) => {
+  router.post('/chat/capture', async (req, res) => {
     const user = await owner(req, res);
     if (!user) return;
     const body = CaptureSchema.safeParse(req.body);
@@ -113,7 +111,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
     }
   });
 
-  router.post('/capture/confirm', async (req, res) => {
+  router.post('/chat/capture/confirm', async (req, res) => {
     const user = await owner(req, res);
     if (!user) return;
     const body = ConfirmSchema.safeParse(req.body);
