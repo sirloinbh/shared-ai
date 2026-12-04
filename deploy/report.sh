@@ -5,6 +5,7 @@
 # server: memory, disk, this project's container memory and the deployed commit.
 #   report.sh          build the line and send it (fail signal over the thresholds)
 #   report.sh line     only print the line
+#   report.sh queries  only print the slowest queries
 # Errors (ADR-0021): lines with "level":"error" in the api logs since the last send (.report-last-sent,
 # UTC ISO time; 24 hours when the file is missing), plus the lines remote-deploy.sh saved before it
 # replaced the container (.errors-before-deploy.log, emptied after a send). remote-deploy.sh saves with
@@ -12,6 +13,9 @@
 # The line gets errors=<N> and, when N > 0, up to 5 "<requestId> <status> <path>" entries, never a message.
 # Sign-ins (#1089): a service that logs "event":"sign_in" lines (shared-auth) also gets signins=<N> refused=<M>
 # from the same window and saved file; repos without such lines get no sign-in field.
+# Slowest queries (#1343): the sent report also lists the top 5 statements by total time from pg_stat_statements of the
+# app database (read-only) when the extension is on, and adds nothing when it is off. report.sh queries prints them, or says
+# pg_stat_statements is not enabled. How to enable it per app: docs/runbooks/slow-queries.md in project-standards.
 # Thresholds (server .env, optional): REPORT_MEMORY_PERCENT (default 85), REPORT_DISK_PERCENT (default 90),
 # REPORT_ERROR_LIMIT (default 0: any error fails the day).
 set -euo pipefail
@@ -38,6 +42,15 @@ containers() {
   local stats_format='{''{.Name}} {''{.MemUsage}}'
   # shellcheck disable=SC2086
   docker stats --no-stream --format "$stats_format" $ids | awk '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }'
+}
+
+# Top 5 statements by total time, one per line; nothing when the database container, the extension or any statement is missing.
+top_sql="SELECT round(total_exec_time)::bigint || ' ms total, ' || calls || ' calls, ' || round(mean_exec_time::numeric, 1) || ' ms avg: ' || left(regexp_replace(query, '[[:space:]]+', ' ', 'g'), 120) FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND position('pg_stat_statements' in query) = 0 ORDER BY total_exec_time DESC LIMIT 5"
+top_queries() {
+  local dbc
+  dbc=$(project_ids --filter label=com.docker.compose.service=db | head -n 1)
+  [ -n "$dbc" ] || return 0
+  docker exec "$dbc" sh -c 'psql -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$0"' "$top_sql" 2> /dev/null || true
 }
 
 # Start of the error window: the time of the last successful send, else 24 hours back.
@@ -94,6 +107,10 @@ case "${1:-}" in
   line) line ;;
   "")
     text=$(line)
+    queries=$(top_queries)
+    nl='
+'
+    if [ -n "$queries" ]; then text="$text${nl}top queries by total time:${nl}$queries"; fi
     echo "$text"
     memory_limit=$(env_value REPORT_MEMORY_PERCENT)
     disk_limit=$(env_value REPORT_DISK_PERCENT)
@@ -112,8 +129,12 @@ case "${1:-}" in
       printf '%s\n' "$started" > .report-last-sent || true
     fi
     ;;
+  queries)
+    queries=$(top_queries)
+    if [ -n "$queries" ]; then echo "$queries"; else echo "pg_stat_statements not enabled (or no statements recorded yet)"; fi
+    ;;
   *)
-    echo "usage: report.sh [line]" >&2
+    echo "usage: report.sh [line|queries]" >&2
     exit 2
     ;;
 esac
