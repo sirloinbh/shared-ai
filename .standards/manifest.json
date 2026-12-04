@@ -1,5 +1,5 @@
 {
-  "centralSha": "1ef99769184152e931fbef13040c1241ccc66dc7",
+  "centralSha": "a1a741f4b0536b530e4b22ddac91e753cd79a5e1",
   "profile": "service",
   "project": null,
   "files": {
@@ -105,7 +105,7 @@
     },
     ".github/workflows/ci.yml": {
       "mode": "full",
-      "sha256": "253e1a537e0bc461afd0f26a852137444f1a633d046a66552ba46d0aa0a5bf29",
+      "sha256": "f36339a1f996f88cc2fcaa6a34a288e432d1a25a46da8ad264e6c5f7cf91c5f4",
       "source": "templates/service/.github/workflows/ci.yml.tmpl"
     },
     ".gitignore": {
@@ -289,7 +289,7 @@
     },
     "deploy/report.sh": {
       "mode": "full",
-      "sha256": "b401fece34fa08f892a03b22875c96ba8c7ee9e1d4aa1de05d849ff748a3e8a7",
+      "sha256": "3714f3125bc1a8cad25e61a99fb33da0b940e5ed13a83c503f1c6d4c2c6fddf1",
       "source": "templates/deploy/deploy/report.sh.tmpl"
     },
     "deploy/report.timer": {

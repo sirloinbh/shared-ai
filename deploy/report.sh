@@ -6,6 +6,7 @@
 #   report.sh          build the line and send it (fail signal over the thresholds)
 #   report.sh line     only print the line
 #   report.sh queries  only print the slowest queries
+#   report.sh vitals   only print the real-use Web Vitals (75th percentile)
 # Errors (ADR-0021): lines with "level":"error" in the api logs since the last send (.report-last-sent,
 # UTC ISO time; 24 hours when the file is missing), plus the lines remote-deploy.sh saved before it
 # replaced the container (.errors-before-deploy.log, emptied after a send). remote-deploy.sh saves with
@@ -16,6 +17,8 @@
 # Slowest queries (#1343): the sent report also lists the top 5 statements by total time from pg_stat_statements of the
 # app database (read-only) when the extension is on, and adds nothing when it is off. report.sh queries prints them, or says
 # pg_stat_statements is not enabled. How to enable it per app: docs/runbooks/slow-queries.md in project-standards.
+# Web Vitals (#1344): an app with features.vitals has a web_vitals table; the sent report adds the 75th percentile of LCP, INP and CLS
+# over the last 7 days, and nothing when the table is missing or empty. report.sh vitals prints them or says there are none.
 # Thresholds (server .env, optional): REPORT_MEMORY_PERCENT (default 85), REPORT_DISK_PERCENT (default 90),
 # REPORT_ERROR_LIMIT (default 0: any error fails the day).
 set -euo pipefail
@@ -51,6 +54,15 @@ top_queries() {
   dbc=$(project_ids --filter label=com.docker.compose.service=db | head -n 1)
   [ -n "$dbc" ] || return 0
   docker exec "$dbc" sh -c 'psql -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$0"' "$top_sql" 2> /dev/null || true
+}
+
+# 75th percentile per metric over 7 days, one per line (LCP and INP in ms, CLS as a score); nothing without the table or samples.
+vitals_sql="SELECT name || ' p75 ' || round(percentile_cont(0.75) WITHIN GROUP (ORDER BY value)::numeric, CASE WHEN name = 'CLS' THEN 3 ELSE 0 END) || CASE WHEN name = 'CLS' THEN '' ELSE ' ms' END || ' (' || count(*) || ' samples)' FROM web_vitals WHERE created_at > now() - interval '7 days' GROUP BY name ORDER BY name"
+web_vitals() {
+  local dbc
+  dbc=$(project_ids --filter label=com.docker.compose.service=db | head -n 1)
+  [ -n "$dbc" ] || return 0
+  docker exec "$dbc" sh -c 'psql -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$0"' "$vitals_sql" 2> /dev/null || true
 }
 
 # Start of the error window: the time of the last successful send, else 24 hours back.
@@ -111,6 +123,8 @@ case "${1:-}" in
     nl='
 '
     if [ -n "$queries" ]; then text="$text${nl}top queries by total time:${nl}$queries"; fi
+    vitals=$(web_vitals)
+    if [ -n "$vitals" ]; then text="$text${nl}web vitals (7 days):${nl}$vitals"; fi
     echo "$text"
     memory_limit=$(env_value REPORT_MEMORY_PERCENT)
     disk_limit=$(env_value REPORT_DISK_PERCENT)
@@ -133,8 +147,12 @@ case "${1:-}" in
     queries=$(top_queries)
     if [ -n "$queries" ]; then echo "$queries"; else echo "pg_stat_statements not enabled (or no statements recorded yet)"; fi
     ;;
+  vitals)
+    vitals=$(web_vitals)
+    if [ -n "$vitals" ]; then echo "$vitals"; else echo "no web vitals recorded (features.vitals is off, or no samples in 7 days)"; fi
+    ;;
   *)
-    echo "usage: report.sh [line|queries]" >&2
+    echo "usage: report.sh [line|queries|vitals]" >&2
     exit 2
     ;;
 esac
