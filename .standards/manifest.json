@@ -1,5 +1,5 @@
 {
-  "centralSha": "7322543b128d9b2be6d2cfcede0ce3a42b380869",
+  "centralSha": "1ef99769184152e931fbef13040c1241ccc66dc7",
   "profile": "service",
   "project": null,
   "files": {
@@ -105,7 +105,7 @@
     },
     ".github/workflows/ci.yml": {
       "mode": "full",
-      "sha256": "375a7b7a85886383ed66e20b8ca0f961650bffed76631a6d70911941f341ec39",
+      "sha256": "253e1a537e0bc461afd0f26a852137444f1a633d046a66552ba46d0aa0a5bf29",
       "source": "templates/service/.github/workflows/ci.yml.tmpl"
     },
     ".gitignore": {
@@ -204,7 +204,7 @@
     },
     "backend/src/apps.generated.ts": {
       "mode": "full",
-      "sha256": "3cc31aa35133ffa4ce017904dd8c90b356578b7d19ec8deeace492b7fa36b241",
+      "sha256": "0703bf7b96de114c57e3e17de2a70b6b2502fa08130728fdd57b0d8c1266b21b",
       "source": "scripts/lib/generated.mjs"
     },
     "backend/test/standard/audit.ts": {
@@ -289,7 +289,7 @@
     },
     "deploy/report.sh": {
       "mode": "full",
-      "sha256": "c05f3417bd8984385c4161e4e8d1d4f8d2cc7718cc365561a8ef53544056024e",
+      "sha256": "b401fece34fa08f892a03b22875c96ba8c7ee9e1d4aa1de05d849ff748a3e8a7",
       "source": "templates/deploy/deploy/report.sh.tmpl"
     },
     "deploy/report.timer": {
@@ -311,6 +311,11 @@
       "mode": "full",
       "sha256": "f4ed7d75564cca927767b1388a9bdbab0a9302f1b0d6dffe489516f5efacf443",
       "source": "templates/deploy/deploy/ssm-get.sh.tmpl"
+    },
+    "LICENSE": {
+      "mode": "full",
+      "sha256": "27a3b8369bfd234cb91ba0a299afba3cec8befc7e06286a365a42d5854bf4578",
+      "source": "templates/common/LICENSE"
     },
     "skills/orca-lanes/SKILL.md": {
       "mode": "full",
