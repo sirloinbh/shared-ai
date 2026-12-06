@@ -1,6 +1,7 @@
 // The service-token caller API (#53): the same chat turn and the same tools as the AI shell, for an app's backend.
 //   POST /api/service/chat          one conversation turn as a server-sent event stream (events as in chat.ts)
 //   POST /api/service/tools/:tool   one tool call: { input } -> { result }; :tool is the hub name, e.g. cert_manager__list_earned_certifications
+//   POST /api/service/weekly-review the latest weekly review: -> { review } (null when none yet)
 // Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server only: no cookie, no CORS, and a request with
 // an Origin header (a browser) is refused. Only read-only tools are reachable, except the write tools an entry of
 // AI_SERVICE_TOKENS names for its caller: Claude is only ever offered read tools, and a direct call to any other tool
@@ -18,6 +19,7 @@ import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { runToolLoop, type ToolSource } from './loop.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
+import type { WeeklyReview } from './weekly-review.js';
 
 export type ServiceDeps = {
   callers: readonly ServiceCaller[];
@@ -27,6 +29,8 @@ export type ServiceDeps = {
   caller: ClaudeCaller | undefined;
   owner: string;
   model: string;
+  /** The latest weekly review (weekly-review.ts); left out, /service/weekly-review answers 404. */
+  latestReview?: () => Promise<WeeklyReview | undefined>;
   keepAliveMs?: number;
   /** Requests per minute per client address, token or not (default 120). */
   requestsPerMinute?: number;
@@ -114,6 +118,23 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       if (err instanceof ToolCallError) return reply(err.status >= 400 && err.status < 600 ? err.status : 502, { error: err.message });
       console.error(`service: tool call failed (${err instanceof Error ? err.name : 'unknown'})`);
       return reply(500, { error: 'The tool call failed' });
+    }
+  });
+
+  router.post('/service/weekly-review', async (_req: Request, res: Response) => {
+    const caller = res.locals.caller as ServiceCaller;
+    if (!deps.latestReview) {
+      note(caller.name, 'weekly-review', 404);
+      return void res.status(404).json({ error: 'The weekly review is not available' });
+    }
+    try {
+      const review = (await deps.latestReview()) ?? null;
+      note(caller.name, 'weekly-review', 200);
+      return void res.json({ review });
+    } catch {
+      console.error('service: weekly review read failed');
+      note(caller.name, 'weekly-review', 500);
+      return void res.status(500).json({ error: 'The weekly review could not be read' });
     }
   });
 

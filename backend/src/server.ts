@@ -8,7 +8,7 @@ import { loadConfig } from './config.js';
 import { ToolHub } from './hub.js';
 import { createSessionCheck } from './session.js';
 import { createSigner } from './signing.js';
-import { startWeeklyReviewScheduler } from './weekly-review.js';
+import { latestReview, startWeeklyReviewScheduler } from './weekly-review.js';
 
 const config = loadConfig();
 const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5 });
@@ -32,6 +32,6 @@ const review = chat ? { session: chat.session, db: pool, owner: config.owner } :
 if (caller) startWeeklyReviewScheduler({ db: pool, caller, hub, model: config.model });
 
 // App backends call /api/service with a bearer token; only the token hashes are configured (#53).
-const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model } : undefined;
+const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model, latestReview: () => latestReview(pool) } : undefined;
 const app = createApp({ ping: async () => void (await pool.query('select 1')), apps: () => hub.apps(), chat, capture, review, service });
 app.listen(config.port, () => console.log(`ai http://localhost:${config.port} (tools from: ${hub.apps().join(', ') || 'no app yet'})`));
