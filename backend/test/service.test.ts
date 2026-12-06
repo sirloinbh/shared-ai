@@ -13,6 +13,7 @@ import type { Db } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
 import { authenticateService, parseServiceCallers } from '../src/service-auth.js';
 import { createSigner } from '../src/signing.js';
+import type { WeeklyReview } from '../src/weekly-review.js';
 import { startFakeApp } from './fake-app.js';
 
 const OWNER = 'user-1';
@@ -45,7 +46,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number } = {}) {
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; latestReview?: () => Promise<WeeklyReview | undefined> } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -77,6 +78,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
       model: 'claude-opus-5-5',
       keepAliveMs: 60_000,
       requestsPerMinute: options.requestsPerMinute,
+      latestReview: options.latestReview,
       newId: () => '11111111-1111-4111-8111-111111111111',
       log: (line) => logs.push(line),
     },
@@ -286,6 +288,34 @@ test('a write list names exact hub tools, and a named write tool of a disallowed
     const res = await s.post('/api/service/tools/workout_memo__add_workout', { input: { date: '2026-01-01' } });
     assert.equal(res.status, 403);
     assert.equal(s.app.state.calls.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a service caller reads the latest weekly review, null before the first one, and a bad token or a browser is refused', async () => {
+  const review: WeeklyReview = { weekStart: '2026-11-30', weekEnd: '2026-12-06', body: 'Good week.', createdAt: '2026-12-06T11:00:00.000Z' };
+  let latest: WeeklyReview | undefined;
+  const s = await setup({ latestReview: async () => latest });
+  try {
+    assert.deepEqual(await (await s.post('/api/service/weekly-review', {})).json(), { review: null });
+    latest = review;
+    const res = await s.post('/api/service/weekly-review', {});
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { review });
+    assert.deepEqual(JSON.parse(s.logs.at(-1) ?? ''), { service: 'call', caller: 'dev-career-portfolio', route: 'weekly-review', status: 200 });
+    assert.equal((await s.post('/api/service/weekly-review', {}, {})).status, 401);
+    assert.equal((await s.post('/api/service/weekly-review', {}, { authorization: `Bearer ${TOKEN}`, origin: 'https://evil.test' })).status, 403);
+    assert.ok(s.logs.every((line) => !line.includes(TOKEN)));
+  } finally {
+    await s.close();
+  }
+});
+
+test('without a review reader the weekly review route answers 404', async () => {
+  const s = await setup();
+  try {
+    assert.equal((await s.post('/api/service/weekly-review', {})).status, 404);
   } finally {
     await s.close();
   }
