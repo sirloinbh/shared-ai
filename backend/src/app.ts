@@ -2,6 +2,7 @@ import express from 'express';
 
 import { type CaptureDeps, createCaptureRouter } from './capture.js';
 import { type ChatDeps, createChatRouter } from './chat.js';
+import { createTodayRouter, type TodayDeps } from './today.js';
 import { createReviewRouter, type ReviewRouteDeps } from './weekly-review.js';
 import { createServiceRouter, type ServiceDeps } from './service.js';
 
@@ -16,12 +17,14 @@ export type AppOptions = {
   capture?: CaptureDeps;
   /** The latest weekly review (#1316). Needs `chat` too (its guard covers the route). */
   review?: ReviewRouteDeps;
+  /** The home screen's today cards (#1312). Needs `chat` too (its guard covers the route). */
+  today?: TodayDeps;
   /** The service-token caller API for app backends (#53). Left out, /api/service answers 404. */
   service?: ServiceDeps;
 };
 
 /** The HTTP API: the health check and, when `chat` is given, the AI shell's /api/chat. */
-export function createApp({ ping, apps, chat, capture, review, service }: AppOptions) {
+export function createApp({ ping, apps, chat, capture, review, today, service }: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');
@@ -42,6 +45,7 @@ export function createApp({ ping, apps, chat, capture, review, service }: AppOpt
   if (chat) app.use('/api', createChatRouter(chat));
   if (chat && capture) app.use('/api', createCaptureRouter(capture));
   if (chat && review) app.use('/api', createReviewRouter(review));
+  if (chat && today) app.use('/api', createTodayRouter(today));
   if (service) app.use('/api', createServiceRouter(service));
 
   app.use((_req, res) => {
