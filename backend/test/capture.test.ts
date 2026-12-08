@@ -34,7 +34,7 @@ function message(content: Anthropic.ContentBlock[]): Anthropic.Message {
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; noClaude?: boolean; used?: number } = {}) {
+async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; noClaude?: boolean; used?: number; ttlMs?: number } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -77,6 +77,7 @@ async function setup(options: { answers?: Anthropic.Message[]; session?: Session
       owner: OWNER,
       model: 'claude-opus-5-5',
       newId: () => CAPTURE_ID,
+      ...(options.ttlMs ? { ttlMs: options.ttlMs } : {}),
       now: () => new Date('2026-11-20T16:30:00Z'),
     },
   }).listen(0, '127.0.0.1');
@@ -187,4 +188,59 @@ test('the prompt tells Claude to confirm nothing itself and to use the owner\'s 
   const prompt = capturePrompt(new Date('2026-11-20T16:30:00Z'));
   assert.match(prompt, /2026-11-21/);
   assert.match(prompt, /confirms every call/);
+});
+
+const addWorkout = (id: string) => toolUse(id, 'workout_memo__add_workout', { date: '2026-11-21', title: id });
+
+test('a second confirm of the same capture is refused and the app is called once', async () => {
+  const s = await setup({ answers: [message([addWorkout('a')])] });
+  try {
+    const { captureId } = (await (await s.post('/api/chat/capture', { text: 'one workout' })).json()) as { captureId: string };
+    assert.equal((await s.post('/api/chat/capture/confirm', { captureId, approve: ['a'] })).status, 200);
+    assert.equal((await s.post('/api/chat/capture/confirm', { captureId, approve: ['a'] })).status, 404);
+    assert.equal(s.app.state.calls.filter((c) => c.tool === 'add_workout').length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('proposals that waited longer than the TTL are gone', async () => {
+  const s = await setup({ answers: [message([addWorkout('a')])], ttlMs: 20 });
+  try {
+    const { captureId } = (await (await s.post('/api/chat/capture', { text: 'one workout' })).json()) as { captureId: string };
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal((await s.post('/api/chat/capture/confirm', { captureId, approve: ['a'] })).status, 404);
+    assert.equal(s.app.state.calls.filter((c) => c.tool === 'add_workout').length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a repeated id in approve runs once', async () => {
+  const s = await setup({ answers: [message([addWorkout('a')])] });
+  try {
+    const { captureId } = (await (await s.post('/api/chat/capture', { text: 'one workout' })).json()) as { captureId: string };
+    const res = await s.post('/api/chat/capture/confirm', { captureId, approve: ['a', 'a'] });
+    const { results } = (await res.json()) as { results: { id: string; ok: boolean }[] };
+    assert.deepEqual(results.map((r) => [r.id, r.ok]), [['a', true]]);
+    assert.equal(s.app.state.calls.filter((c) => c.tool === 'add_workout').length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an app that fails gives ok false for that proposal and the answer is still 200', async () => {
+  const s = await setup({ answers: [message([addWorkout('a')])] });
+  try {
+    const { captureId } = (await (await s.post('/api/chat/capture', { text: 'one workout' })).json()) as { captureId: string };
+    s.app.state.down = true;
+    const res = await s.post('/api/chat/capture/confirm', { captureId, approve: ['a'] });
+    assert.equal(res.status, 200);
+    const { results } = (await res.json()) as { results: { id: string; ok: boolean; summary: string }[] };
+    assert.equal(results.length, 1);
+    assert.equal(results[0]!.ok, false);
+    assert.match(results[0]!.summary, /workout-memo/);
+  } finally {
+    await s.close();
+  }
 });
