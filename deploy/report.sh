@@ -7,6 +7,7 @@
 #   report.sh line     only print the line
 #   report.sh queries  only print the slowest queries
 #   report.sh vitals   only print the real-use Web Vitals (75th percentile)
+#   report.sh usage    only print the new feedback count and the usage counts
 # Errors (ADR-0021): lines with "level":"error" in the api logs since the last send (.report-last-sent,
 # UTC ISO time; 24 hours when the file is missing), plus the lines remote-deploy.sh saved before it
 # replaced the container (.errors-before-deploy.log, emptied after a send). remote-deploy.sh saves with
@@ -19,6 +20,9 @@
 # pg_stat_statements is not enabled. How to enable it per app: docs/runbooks/slow-queries.md in project-standards.
 # Web Vitals (#1344): an app with features.vitals has a web_vitals table; the sent report adds the 75th percentile of LCP, INP and CLS
 # over the last 7 days, and nothing when the table is missing or empty. report.sh vitals prints them or says there are none.
+# Feedback and usage (#1328): an app with features.feedback has feedback and usage_counts tables; the sent report adds the number of feedback
+# messages from the last 24 hours and the usage counts of yesterday and today (Seoul), top 10 actions, and nothing when the tables are
+# missing or empty. The count never includes the messages themselves. report.sh usage prints them or says there are none.
 # Thresholds (server .env, optional): REPORT_MEMORY_PERCENT (default 85), REPORT_DISK_PERCENT (default 90),
 # REPORT_ERROR_LIMIT (default 0: any error fails the day).
 set -euo pipefail
@@ -63,6 +67,23 @@ web_vitals() {
   dbc=$(project_ids --filter label=com.docker.compose.service=db | head -n 1)
   [ -n "$dbc" ] || return 0
   docker exec "$dbc" sh -c 'psql -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$0"' "$vitals_sql" 2> /dev/null || true
+}
+
+# Feedback and usage counts (#1328), each as one line; nothing without the tables or rows. Only numbers and action names leave the database.
+feedback_sql="SELECT count(*) FROM feedback WHERE created_at > now() - interval '24 hours'"
+usage_sql="SELECT string_agg(action || ' ' || n, ', ' ORDER BY n DESC, action) FROM (SELECT action, sum(count) AS n FROM usage_counts WHERE day >= (now() AT TIME ZONE 'Asia/Seoul')::date - 1 GROUP BY action ORDER BY n DESC, action LIMIT 10) t"
+db_text() {
+  local dbc
+  dbc=$(project_ids --filter label=com.docker.compose.service=db | head -n 1)
+  [ -n "$dbc" ] || return 0
+  docker exec "$dbc" sh -c 'psql -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$0"' "$1" 2> /dev/null || true
+}
+feedback_usage() {
+  local new used
+  new=$(db_text "$feedback_sql" | tr -d '[:space:]')
+  case "$new" in '' | 0 | *[!0-9]*) ;; *) echo "feedback (24h): $new new" ;; esac
+  used=$(db_text "$usage_sql")
+  if [ -n "$used" ]; then echo "usage (2 days): $used"; fi
 }
 
 # Start of the error window: the time of the last successful send, else 24 hours back.
@@ -125,6 +146,8 @@ case "${1:-}" in
     if [ -n "$queries" ]; then text="$text${nl}top queries by total time:${nl}$queries"; fi
     vitals=$(web_vitals)
     if [ -n "$vitals" ]; then text="$text${nl}web vitals (7 days):${nl}$vitals"; fi
+    usage=$(feedback_usage)
+    if [ -n "$usage" ]; then text="$text${nl}$usage"; fi
     echo "$text"
     memory_limit=$(env_value REPORT_MEMORY_PERCENT)
     disk_limit=$(env_value REPORT_DISK_PERCENT)
@@ -151,8 +174,12 @@ case "${1:-}" in
     vitals=$(web_vitals)
     if [ -n "$vitals" ]; then echo "$vitals"; else echo "no web vitals recorded (features.vitals is off, or no samples in 7 days)"; fi
     ;;
+  usage)
+    usage=$(feedback_usage)
+    if [ -n "$usage" ]; then echo "$usage"; else echo "no feedback or usage recorded (features.feedback is off, or nothing in the last 2 days)"; fi
+    ;;
   *)
-    echo "usage: report.sh [line|queries|vitals]" >&2
+    echo "usage: report.sh [line|queries|vitals|usage]" >&2
     exit 2
     ;;
 esac

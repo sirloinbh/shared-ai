@@ -27,7 +27,9 @@ function lookup(vars, dotted) {
 /** Replaces {{a.b}} with values from `vars`. Throws if any variable is missing or not a scalar. */
 export function renderText(text, vars, file = '(template)') {
   const missing = new Set();
-  const out = text.replace(VARIABLE, (match, name) => {
+  const out = text.replace(VARIABLE, (match, name, offset) => {
+    // JSX writes an object literal as `style={{ height }}`: `={{ name }}` with a bare name is code, not a variable (#1510).
+    if (!name.includes('.') && text[offset - 1] === '=') return match;
     const value = lookup(vars, name);
     if (value === undefined || value === null || typeof value === 'object') {
       missing.add(name);
