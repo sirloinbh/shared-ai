@@ -1,11 +1,11 @@
 {
-  "centralSha": "a1a741f4b0536b530e4b22ddac91e753cd79a5e1",
+  "centralSha": "958d8f7ce96840fb54db582561eab0a5664fa6a3",
   "profile": "service",
   "project": null,
   "files": {
     ".claude/hooks/block-forbidden-commands.mjs": {
       "mode": "full",
-      "sha256": "790b43ff72a29e9c9c47f29ddae893a93ab406613918f4833290cb8d1d599288",
+      "sha256": "9fc13864bd422f0912e90cb6a89939886cf6e644a829bb7a7bccd4aaae80519e",
       "source": "templates/common/.claude/hooks/block-forbidden-commands.mjs"
     },
     ".claude/hooks/block-package-installs.mjs": {
@@ -105,7 +105,7 @@
     },
     ".github/workflows/ci.yml": {
       "mode": "full",
-      "sha256": "f36339a1f996f88cc2fcaa6a34a288e432d1a25a46da8ad264e6c5f7cf91c5f4",
+      "sha256": "421a6aa0293cb61da2f49f440027bc77ea6ccd87a75e9feb78d1e002f92185da",
       "source": "templates/service/.github/workflows/ci.yml.tmpl"
     },
     ".gitignore": {
@@ -155,7 +155,7 @@
     },
     ".standards/lib/render.mjs": {
       "mode": "full",
-      "sha256": "4d6e68367c0d24b2d5771cd5cfad0bcb6e28a9d16efa975b01be7517f2ae1a93",
+      "sha256": "79c6a253da66075d2343b7b11e9ad7030d50ea51937c4029216614233a4ad7f0",
       "source": "scripts/lib/render.mjs"
     },
     ".standards/lib/screen-checks.mjs": {
@@ -209,7 +209,7 @@
     },
     "backend/test/standard/audit.ts": {
       "mode": "full",
-      "sha256": "2a2323841a38845c268b53939875d4072c8819500caf501ce0adfdb059266a21",
+      "sha256": "c559c4eca124188f6be9c825e49144147fb0a26320f68bffb41ac7271a43d4ce",
       "source": "templates/app/backend/src/standard/audit.ts"
     },
     "backend/test/standard/db.ts": {
@@ -219,7 +219,7 @@
     },
     "backend/test/standard/tools.ts": {
       "mode": "full",
-      "sha256": "a495d8224ba162ac906d743ad39cfa210f2e618356f6b54d27e7e6960ae75a15",
+      "sha256": "ebbb4ec89710d1f410ad274c617715f2cef21415c4ffd7fabdb400fc3e2c06c1",
       "source": "templates/app/backend/src/standard/tools.ts"
     },
     "CLAUDE.md": {
@@ -289,7 +289,7 @@
     },
     "deploy/report.sh": {
       "mode": "full",
-      "sha256": "3714f3125bc1a8cad25e61a99fb33da0b940e5ed13a83c503f1c6d4c2c6fddf1",
+      "sha256": "1f23b828e40cb94c32e72526cd4e798849d5fe21744fc84ff9b57ad8e37004f7",
       "source": "templates/deploy/deploy/report.sh.tmpl"
     },
     "deploy/report.timer": {

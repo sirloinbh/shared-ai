@@ -39,6 +39,17 @@ export function isSecretPath(file) {
   return /\.tfstate(\.backup)?$/.test(base) || /\.(pem|p12|pfx|dump)$/.test(base) || /private[-_.]?key/.test(base);
 }
 
+// Branch types from std-git-writing: `release/v1.2.0` is a branch, not a package tag (#1566).
+const BRANCH_TYPES = new Set(['feat', 'fix', 'chore', 'docs', 'refactor', 'test', 'ci', 'perf', 'build', 'release', 'hotfix']);
+
+/** True when a push target names a package tag (`<package>/v1.2.3`). A branch-type prefix means a branch unless the ref says `refs/tags/`. */
+function isTagRef(ref) {
+  const explicit = ref.startsWith('refs/tags/');
+  const name = ref.replace(/^refs\/tags\//, '');
+  if (!/^[a-z0-9][a-z0-9-]*\/v\d+\.\d+\.\d+/.test(name)) return false;
+  return explicit || !BRANCH_TYPES.has(name.split('/')[0]);
+}
+
 const isOption = (word) => /^-/.test(word);
 
 function currentBranch(cwd) {
@@ -69,7 +80,7 @@ function checkPush(args, cwd) {
   }
   const refspecs = positional.slice(1);
   if (refspecs.some((r) => r.startsWith('+'))) return `force push: ${BRANCH_RULE}`;
-  if (options.some((o) => /^--(tags|follow-tags)$/.test(o)) || refspecs.some((r) => /^(refs\/tags\/)?[a-z0-9][a-z0-9-]*\/v\d+\.\d+\.\d+/.test(r.split(':').pop()))) return `tag push: ${TAG_RULE}`;
+  if (options.some((o) => /^--(tags|follow-tags)$/.test(o)) || refspecs.some((r) => isTagRef(r.split(':').pop()))) return `tag push: ${TAG_RULE}`;
   if (!refspecs.length) {
     const current = branch();
     return PROTECTED_BRANCHES.has(current) ? `push while on ${current}: ${BRANCH_RULE}` : null;
