@@ -1,5 +1,5 @@
 {
-  "centralSha": "958d8f7ce96840fb54db582561eab0a5664fa6a3",
+  "centralSha": "37f7a83c41baf21ceb960a16a15f7758ee2b898a",
   "profile": "service",
   "project": null,
   "files": {
@@ -130,7 +130,7 @@
     },
     ".standards/check.mjs": {
       "mode": "full",
-      "sha256": "bdde46d4e9c4a75813e998fd565f06a42f212b49e45c4a05003b13aabfa50f3f",
+      "sha256": "0dbf220d7582965815b11c47a80ac702ce7b203c2e3c607867bff15da66906e8",
       "source": "scripts/standards-check.mjs"
     },
     ".standards/ioc-scan.mjs": {
@@ -204,7 +204,7 @@
     },
     "backend/src/apps.generated.ts": {
       "mode": "full",
-      "sha256": "0703bf7b96de114c57e3e17de2a70b6b2502fa08130728fdd57b0d8c1266b21b",
+      "sha256": "5a699bf20f88f5abb63fda7aecf6dbf4f5583917a352a7b525c4465bb3714766",
       "source": "scripts/lib/generated.mjs"
     },
     "backend/test/standard/audit.ts": {
