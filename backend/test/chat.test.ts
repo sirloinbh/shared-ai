@@ -21,7 +21,7 @@ const HEADERS = { 'content-type': 'application/json', 'x-requested-with': 'ai-sh
 const BODY = { messages: [{ role: 'user', content: 'hi' }], context: { app: 'workout-memo', page: '/workouts' } };
 
 /** The chat_conversations and ai_usage queries over memory. */
-function fakeDb(usedTokens = 0) {
+function fakeDb(usedTokens = 0, userTokens: Record<string, number> = {}) {
   const conversations = new Map<string, { owner: string; messages: unknown }>();
   const usage: unknown[][] = [];
   const db: Db = {
@@ -43,6 +43,7 @@ function fakeDb(usedTokens = 0) {
         usage.push(values);
         return { rows: [] as R[] };
       }
+      if (/where user_id = \$1/.test(text)) return { rows: [{ total: String(userTokens[values[0] as string] ?? 0) }] as R[] };
       if (/sum\(input_tokens/.test(text)) return { rows: [{ total: String(usedTokens) }] as R[] };
       throw new Error(`unexpected query: ${text}`);
     },
@@ -67,13 +68,13 @@ const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use
 
 type Setup = { base: string; app: Awaited<ReturnType<typeof startFakeApp>>; requests: Anthropic.MessageCreateParamsNonStreaming[]; db: ReturnType<typeof fakeDb>; close: () => Promise<void> };
 
-async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; noClaude?: boolean; confirmMs?: number } = {}): Promise<Setup> {
+async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number } = {}): Promise<Setup> {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
   const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }], signer, owner: OWNER, log: () => {} });
   await hub.refresh();
-  const db = fakeDb(options.usedTokens);
+  const db = fakeDb(options.usedTokens, options.userTokens);
   const answers = [...(options.answers ?? [])];
   const requests: Anthropic.MessageCreateParamsNonStreaming[] = [];
   const client: MessagesClient = {
@@ -89,9 +90,12 @@ async function setup(options: { answers?: Anthropic.Message[]; session?: Session
   const deps: ChatDeps = {
     session: options.session ?? (async () => ({ status: 'ok', user: { id: OWNER, email: null } })),
     store: new ChatStore(db.db),
-    caller: options.noClaude ? undefined : new ClaudeCaller({ client, db: db.db, monthlyTokenLimit: 1000, log: () => {} }),
+    caller: options.noClaude ? undefined : new ClaudeCaller({ client, db: db.db, monthlyTokenLimit: 1000, userMonthlyTokenLimit: options.userLimit, unlimitedUserIds: [OWNER], log: () => {} }),
     hub,
     owner: OWNER,
+    openToUsers: options.openToUsers,
+    userMonthlyTokenLimit: options.userLimit,
+    db: db.db,
     model: 'claude-opus-5-5',
     rootDomain: 'daysofme.com',
     confirmMs: options.confirmMs,
@@ -233,7 +237,7 @@ test('a read tool streams tool_call, tool_result, text and done, and the history
     assert.equal(events[5]!.conversationId, '11111111-1111-4111-8111-111111111111');
     assert.equal(s.app.state.calls[0]?.caller.client, 'ai-shell');
     assert.match(String(s.requests[0]!.system), /"workout-memo" on the page "\/workouts"/);
-    assert.match(String(s.requests[0]!.system), /Today is 2026-11-21 \(Saturday\) in the owner's time zone, Asia\/Seoul/, 'the prompt carries today in Seoul, not the UTC date (#35)');
+    assert.match(String(s.requests[0]!.system), /Today is 2026-11-21 \(Saturday\) in the user's time zone, Asia\/Seoul/, 'the prompt carries today in Seoul, not the UTC date (#35)');
     assert.match(String(s.requests[0]!.system), /use the tools of "workout-memo" and do not read or change another app's data/, 'the prompt keeps the request in the current app (#916)');
     const saved = s.db.conversations.get('11111111-1111-4111-8111-111111111111')!.messages as unknown[];
     assert.equal(saved.length, 4, 'user, assistant, tool result, assistant');
@@ -368,4 +372,93 @@ test('todayInSeoul uses the Seoul calendar day, not UTC', () => {
   assert.deepEqual(todayInSeoul(new Date('2026-11-20T14:59:59Z')), { date: '2026-11-20', weekday: 'Friday' });
   assert.deepEqual(todayInSeoul(new Date('2026-11-20T15:00:00Z')), { date: '2026-11-21', weekday: 'Saturday' });
   assert.deepEqual(todayInSeoul(new Date('2026-12-31T15:30:00Z')), { date: '2027-01-01', weekday: 'Friday' });
+});
+
+const asUser = (id: string): SessionCheck => async () => ({ status: 'ok', user: { id, email: null } });
+
+test('with openToUsers another signed-in user chats, and the tool call carries their own ID', async () => {
+  const s = await setup({
+    openToUsers: true,
+    session: asUser('user-2'),
+    answers: [claudeMessage([toolUse('t1', 'workout_memo__list_workouts', { from: '2026-11-01', to: '2026-11-18' })], 'tool_use'), claudeMessage([text('Done.')])],
+  });
+  try {
+    const res = await post(s, '/api/chat', BODY);
+    assert.equal(res.status, 200);
+    assert.deepEqual(parse(await res.text()).map((e) => e.type), ['start', 'tool_call', 'tool_result', 'text', 'done']);
+    assert.equal(s.app.state.calls[0]?.caller.owner, 'user-2', 'the token subject is the session user, not AI_OWNER_ID');
+    assert.equal(s.db.usage[0]![12], 'user-2', 'the usage row names the user');
+    assert.equal(s.db.conversations.get('11111111-1111-4111-8111-111111111111')?.owner, 'user-2');
+  } finally {
+    await s.close();
+  }
+  const owner = await setup({ openToUsers: true, answers: [claudeMessage([toolUse('t1', 'workout_memo__list_workouts', {})], 'tool_use'), claudeMessage([text('Done.')])] });
+  try {
+    await (await post(owner, '/api/chat', BODY)).text();
+    assert.equal(owner.app.state.calls[0]?.caller.owner, OWNER);
+  } finally {
+    await owner.close();
+  }
+});
+
+test('openToUsers off: a second user still gets 403', async () => {
+  const s = await setup({ session: asUser('user-2') });
+  try {
+    assert.equal((await post(s, '/api/chat', BODY)).status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a user over their own monthly limit gets the limit event; the owner is not limited per user', async () => {
+  const s = await setup({ openToUsers: true, userLimit: 100, userTokens: { 'user-2': 100, [OWNER]: 5000 }, session: asUser('user-2'), answers: [claudeMessage([text('never sent')])] });
+  try {
+    const events = parse(await (await post(s, '/api/chat', BODY)).text());
+    assert.deepEqual(events.map((e) => e.type), ['start', 'limit']);
+    assert.equal(events[1]!.scope, 'user');
+    assert.match(String(events[1]!.message), /used your monthly AI limit/);
+    assert.equal(s.requests.length, 0, 'Claude was not called');
+  } finally {
+    await s.close();
+  }
+  const owner = await setup({ openToUsers: true, userLimit: 100, userTokens: { [OWNER]: 5000 }, answers: [claudeMessage([text('Hi.')])] });
+  try {
+    const events = parse(await (await post(owner, '/api/chat', BODY)).text());
+    assert.equal(events.at(-1)?.type, 'done');
+  } finally {
+    await owner.close();
+  }
+  const shared = await setup({ openToUsers: true, userLimit: 100, usedTokens: 1000, session: asUser('user-2') });
+  try {
+    const events = parse(await (await post(shared, '/api/chat', BODY)).text());
+    assert.equal(events[1]!.scope, 'service', 'the shared budget is checked first');
+  } finally {
+    await shared.close();
+  }
+});
+
+test('GET /api/usage/me answers the signed-in user their tokens and limit, and the owner no limit', async () => {
+  const s = await setup({ openToUsers: true, userLimit: 200000, userTokens: { 'user-2': 1234 }, session: asUser('user-2') });
+  try {
+    const res = await fetch(`${s.base}/api/usage/me`, { headers: { origin: ORIGIN, cookie: 'sirloinbh.session_token=abc' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
+    assert.deepEqual(await res.json(), { month: '2026-11', tokensUsed: 1234, tokenLimit: 200000 });
+    assert.equal((await fetch(`${s.base}/api/usage/me`, { headers: { origin: 'https://evil.example' } })).status, 403);
+  } finally {
+    await s.close();
+  }
+  const owner = await setup({ userLimit: 200000 });
+  try {
+    const body = (await (await fetch(`${owner.base}/api/usage/me`)).json()) as { tokenLimit: unknown };
+    assert.equal(body.tokenLimit, null);
+  } finally {
+    await owner.close();
+  }
+  const none = await setup({ session: async () => ({ status: 'none' as const }) });
+  try {
+    assert.equal((await fetch(`${none.base}/api/usage/me`)).status, 401);
+  } finally {
+    await none.close();
+  }
 });

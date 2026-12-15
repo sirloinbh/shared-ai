@@ -4,7 +4,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { ClaudeCaller, RequestContext } from './claude.js';
-import type { HubTool, ToolHub } from './hub.js';
+import type { CallContext, HubTool, ToolHub } from './hub.js';
 import { ToolCallError } from './hub.js';
 
 const CLAUDE_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -74,7 +74,7 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<{ message: 
       return { message, messages };
     }
     const results: Anthropic.ToolResultBlockParam[] = [];
-    for (const use of uses) results.push(await runTool(hub, use, context.client, approve, options.hooks));
+    for (const use of uses) results.push(await runTool(hub, use, { client: context.client, ...(context.userId ? { owner: context.userId } : {}) }, approve, options.hooks));
     // All results in one user message, so parallel calls stay parallel.
     messages.push({ role: 'user', content: results });
   }
@@ -83,7 +83,7 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<{ message: 
 async function runTool(
   hub: ToolSource,
   use: Anthropic.ToolUseBlock,
-  client: string,
+  callContext: CallContext,
   approve: ToolLoopOptions['approve'],
   hooks?: ToolLoopHooks,
 ): Promise<Anthropic.ToolResultBlockParam> {
@@ -95,9 +95,9 @@ async function runTool(
   const tool = hub.get(use.name);
   if (!tool) return fail(`Unknown tool ${use.name}`);
   hooks?.onToolCall?.(use, tool);
-  if (!tool.annotations.readOnlyHint && !(await approve(tool, use.input, use.id))) return fail('The owner did not allow this change.');
+  if (!tool.annotations.readOnlyHint && !(await approve(tool, use.input, use.id))) return fail('The user did not allow this change.');
   try {
-    const result = await hub.call(use.name, use.input, { client });
+    const result = await hub.call(use.name, use.input, callContext);
     return done({ type: 'tool_result', tool_use_id: use.id, content: JSON.stringify(result) });
   } catch (err) {
     return fail(err instanceof ToolCallError ? err.message : 'The tool call failed.');

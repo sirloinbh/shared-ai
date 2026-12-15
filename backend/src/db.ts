@@ -54,6 +54,14 @@ export const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // #77: which signed-in user a Claude request was for, so each user has a monthly token limit of their own.
+    id: '004_ai_usage_user',
+    sql: `
+      alter table ai_usage add column user_id text;
+      create index ai_usage_user_month on ai_usage (user_id, created_at);
+    `,
+  },
 ];
 
 type Client = Db & { release: () => void };

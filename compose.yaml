@@ -31,6 +31,9 @@ services:
       AI_TOOLS_REFRESH_SECONDS: ${AI_TOOLS_REFRESH_SECONDS:-180}
       AI_TOOL_APPS: ${AI_TOOL_APPS:-}
       AI_MONTHLY_TOKEN_LIMIT: ${AI_MONTHLY_TOKEN_LIMIT:-5000000}
+      # One user's share per month, and whether users other than the owner may use the AI shell (#77).
+      AI_USER_MONTHLY_TOKEN_LIMIT: ${AI_USER_MONTHLY_TOKEN_LIMIT:-200000}
+      AI_OPEN_TO_USERS: ${AI_OPEN_TO_USERS:-false}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-opus-5-5}
       # The AI shell (/api/chat) asks the shared sign-in who is calling, over the shared-auth network (#612).

@@ -39,6 +39,10 @@ export type ServerConfig = HubConfig & {
   databaseUrl: string;
   port: number;
   monthlyTokenLimit: number;
+  /** Tokens one user may use per month (AI_USER_MONTHLY_TOKEN_LIMIT); the owner is exempt. */
+  userMonthlyTokenLimit: number;
+  /** Every signed-in user may use the AI shell (AI_OPEN_TO_USERS=true). Default: only the owner. */
+  openToUsers: boolean;
   anthropicApiKey: string | undefined;
   model: string;
   /** The shared sign-in service on the shared-auth network (AUTH_INTERNAL_URL). Unset: the AI shell is off. */
@@ -56,6 +60,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databaseUrl: required(env, 'DATABASE_URL'),
     port: positiveInt(env, 'PORT', 3111),
     monthlyTokenLimit: positiveInt(env, 'AI_MONTHLY_TOKEN_LIMIT'),
+    userMonthlyTokenLimit: positiveInt(env, 'AI_USER_MONTHLY_TOKEN_LIMIT', 200_000),
+    openToUsers: env.AI_OPEN_TO_USERS?.trim().toLowerCase() === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || undefined,
     model: env.CLAUDE_MODEL?.trim() || 'claude-opus-5-5',
     authUrl: env.AUTH_INTERNAL_URL?.trim() || undefined,
