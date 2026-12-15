@@ -68,7 +68,7 @@ const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use
 
 type Setup = { base: string; app: Awaited<ReturnType<typeof startFakeApp>>; requests: Anthropic.MessageCreateParamsNonStreaming[]; db: ReturnType<typeof fakeDb>; close: () => Promise<void> };
 
-async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number } = {}): Promise<Setup> {
+async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number } = {}): Promise<Setup> {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -94,6 +94,7 @@ async function setup(options: { answers?: Anthropic.Message[]; session?: Session
     hub,
     owner: OWNER,
     openToUsers: options.openToUsers,
+    userTurnsPerMinute: options.turnsPerMinute,
     userMonthlyTokenLimit: options.userLimit,
     db: db.db,
     model: 'claude-opus-5-5',
@@ -460,5 +461,24 @@ test('GET /api/chat/usage answers the signed-in user their tokens and limit, and
     assert.equal((await fetch(`${none.base}/api/chat/usage`)).status, 401);
   } finally {
     await none.close();
+  }
+});
+
+test('a user who starts too many turns in a minute gets 429; the owner is exempt', async () => {
+  const s = await setup({ openToUsers: true, turnsPerMinute: 2, usedTokens: 1000, session: asUser('user-2') });
+  try {
+    assert.equal((await post(s, '/api/chat', BODY)).status, 200);
+    assert.equal((await post(s, '/api/chat', BODY)).status, 200);
+    const third = await post(s, '/api/chat', BODY);
+    assert.equal(third.status, 429);
+    assert.equal(third.headers.get('retry-after'), '60');
+  } finally {
+    await s.close();
+  }
+  const owner = await setup({ openToUsers: true, turnsPerMinute: 1, usedTokens: 1000 });
+  try {
+    for (let i = 0; i < 3; i += 1) assert.equal((await post(owner, '/api/chat', BODY)).status, 200);
+  } finally {
+    await owner.close();
   }
 });
