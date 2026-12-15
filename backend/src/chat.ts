@@ -6,7 +6,7 @@
 // so a foreign page cannot send it). Only the owner (AI_OWNER_ID) may chat, unless `openToUsers` lets every signed-in user in (#77); tool calls then carry the session user's ID. Events, one JSON object per `data:` line:
 //   start {conversationId}  text {delta}  tool_call {id, app, tool, input, readOnly, needsConfirmation}  tool_result {id, ok, summary}
 //   limit {message, scope}  error {message}  done {conversationId}   (scope: `user` for the user's own limit, `service` for the shared one)
-// GET /api/usage/me answers the signed-in user's tokens this month and their limit (#77).
+// GET /api/chat/usage answers the signed-in user's tokens this month and their limit (#77).
 // `start` comes first: the shell needs the id to answer a confirmation (POST /api/chat/confirm) while the stream is
 // still open, because `done` is sent only after that answer (#907).
 import { randomUUID } from 'node:crypto';
@@ -33,9 +33,9 @@ export type ChatDeps = {
   owner: string;
   /** Every signed-in user may chat, with tool calls for their own ID (AI_OPEN_TO_USERS). Default: only the owner. */
   openToUsers?: boolean;
-  /** The per-user monthly token limit shown by GET /api/usage/me (AI_USER_MONTHLY_TOKEN_LIMIT). The caller enforces it. */
+  /** The per-user monthly token limit shown by GET /api/chat/usage (AI_USER_MONTHLY_TOKEN_LIMIT). The caller enforces it. */
   userMonthlyTokenLimit?: number | undefined;
-  /** For GET /api/usage/me. Left out, that route answers 404. */
+  /** For GET /api/chat/usage. Left out, that route answers 404. */
   db?: Db;
   model: string;
   /** Subdomains of this domain may call from a browser. Unset: none. */
@@ -121,6 +121,7 @@ export function createChatRouter(deps: ChatDeps): Router {
         return void res.status(204).end();
       }
     }
+    if (req.method === 'GET' && req.path === '/usage') return next();
     if (req.method !== 'POST') return void res.status(405).set('Allow', 'POST, OPTIONS').json({ error: 'Use POST' });
     if (req.get('x-requested-with') !== 'ai-shell') return void res.status(403).json({ error: 'Missing X-Requested-With header' });
     next();
@@ -137,14 +138,10 @@ export function createChatRouter(deps: ChatDeps): Router {
     return null;
   }
 
-  // The signed-in user's own usage this month, for the account center and the shell (#77). A simple GET: the browser
-  // sends the cookie, and only an allowed origin may read the answer.
-  router.get('/usage/me', async (req, res) => {
+  // The signed-in user's own usage this month, for the account center and the shell (#77). It sits behind the guard
+  // above (CORS for an allowed origin only); a GET needs no guard header because it changes nothing.
+  router.get('/chat/usage', async (req, res) => {
     if (!deps.db) return void res.status(404).json({ error: 'Not found' });
-    const origin = req.headers.origin;
-    const allowed = allowedOrigin(origin, deps.rootDomain);
-    if (origin && !allowed) return void res.status(403).json({ error: 'This origin may not use the AI service' });
-    if (allowed) res.set({ 'Access-Control-Allow-Origin': allowed, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' });
     const result = await deps.session(req.headers.cookie);
     if (result.status === 'unavailable') return void res.status(503).json({ error: 'The sign-in service does not answer' });
     if (result.status === 'none') return void res.status(401).json({ error: 'Sign in first' });

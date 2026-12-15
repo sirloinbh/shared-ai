@@ -437,27 +437,27 @@ test('a user over their own monthly limit gets the limit event; the owner is not
   }
 });
 
-test('GET /api/usage/me answers the signed-in user their tokens and limit, and the owner no limit', async () => {
+test('GET /api/chat/usage answers the signed-in user their tokens and limit, and the owner no limit', async () => {
   const s = await setup({ openToUsers: true, userLimit: 200000, userTokens: { 'user-2': 1234 }, session: asUser('user-2') });
   try {
-    const res = await fetch(`${s.base}/api/usage/me`, { headers: { origin: ORIGIN, cookie: 'sirloinbh.session_token=abc' } });
+    const res = await fetch(`${s.base}/api/chat/usage`, { headers: { origin: ORIGIN, cookie: 'sirloinbh.session_token=abc' } });
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('access-control-allow-origin'), ORIGIN);
     assert.deepEqual(await res.json(), { month: '2026-11', tokensUsed: 1234, tokenLimit: 200000 });
-    assert.equal((await fetch(`${s.base}/api/usage/me`, { headers: { origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await fetch(`${s.base}/api/chat/usage`, { headers: { origin: 'https://evil.example' } })).status, 403);
   } finally {
     await s.close();
   }
   const owner = await setup({ userLimit: 200000 });
   try {
-    const body = (await (await fetch(`${owner.base}/api/usage/me`)).json()) as { tokenLimit: unknown };
+    const body = (await (await fetch(`${owner.base}/api/chat/usage`)).json()) as { tokenLimit: unknown };
     assert.equal(body.tokenLimit, null);
   } finally {
     await owner.close();
   }
   const none = await setup({ session: async () => ({ status: 'none' as const }) });
   try {
-    assert.equal((await fetch(`${none.base}/api/usage/me`)).status, 401);
+    assert.equal((await fetch(`${none.base}/api/chat/usage`)).status, 401);
   } finally {
     await none.close();
   }
