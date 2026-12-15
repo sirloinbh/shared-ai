@@ -67,6 +67,10 @@ Every key is in [.env.example](.env.example). On the server the secret values co
 
 **Burst limit on `/api/chat`.** Besides the monthly token limit, a user other than the owner may start 20 turns a minute and run 2 at once; more answers 429 with `Retry-After` (and counts as a `rate_limit.hit` event). The owner is exempt. The counters are in memory and reset on restart.
 
+## Internal usage read (epic #1588)
+
+`GET /api/internal/usage` answers `{month, users: [{userId, tokens}]}` for the admin console (largest first, at most 1000 users, rows without a user left out). It needs `Authorization: Bearer <AI_USAGE_TOKEN>` (SSM `/sirloinbh/shared-ai/ai-usage-token`, 32 to 256 characters; a user step to create) and is for the Docker network only (`http://shared-ai-api:3111/api/internal/usage`): a request with an `Origin` or `X-Forwarded-For` header (a browser, or anything that came through the server proxy) answers 403. Without the token the route is off (404). 60 requests a minute.
+
 ## Security events (#1606)
 
 shared-ai reports abuse signals to shared-security (contract: `docs/sending-events.md` there): `ai.limit_reached` (scope `user` or `service`), `tool_call.refused` (a service caller asked for a tool it may not use, or a signed-in account the AI shell refused) and `rate_limit.hit` (the 429s of `/api/service`). Hits are counted in memory per type and key; one event per key goes out every minute with `count`, `window` and the top labels (tool names and reasons, never tool input, prompts or answers). A send runs in the background with a 2 second timeout, logs one line on failure and is dropped, so it never breaks a request.
