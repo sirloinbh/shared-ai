@@ -4,6 +4,7 @@ import { type CaptureDeps, createCaptureRouter } from './capture.js';
 import { type ChatDeps, createChatRouter } from './chat.js';
 import { createTodayRouter, type TodayDeps } from './today.js';
 import { createReviewRouter, type ReviewRouteDeps } from './weekly-review.js';
+import { createInternalUsageRouter, type InternalUsageDeps } from './internal-usage.js';
 import { createServiceRouter, type ServiceDeps } from './service.js';
 
 export type AppOptions = {
@@ -21,10 +22,12 @@ export type AppOptions = {
   today?: TodayDeps;
   /** The service-token caller API for app backends (#53). Left out, /api/service answers 404. */
   service?: ServiceDeps;
+  /** The admin console's usage read (epic #1588). Left out, /api/internal/usage answers 404. */
+  internalUsage?: InternalUsageDeps;
 };
 
 /** The HTTP API: the health check and, when `chat` is given, the AI shell's /api/chat. */
-export function createApp({ ping, apps, chat, capture, review, today, service }: AppOptions) {
+export function createApp({ ping, apps, chat, capture, review, today, service, internalUsage }: AppOptions) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback');
@@ -47,6 +50,7 @@ export function createApp({ ping, apps, chat, capture, review, today, service }:
   if (chat && review) app.use('/api', createReviewRouter(review));
   if (chat && today) app.use('/api', createTodayRouter(today));
   if (service) app.use('/api', createServiceRouter(service));
+  if (internalUsage) app.use('/api', createInternalUsageRouter(internalUsage));
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Not found' });

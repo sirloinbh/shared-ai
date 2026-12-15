@@ -18,6 +18,13 @@ const positiveInt = (env: NodeJS.ProcessEnv, key: string, fallback?: number): nu
   return value;
 };
 
+const usageToken = (env: NodeJS.ProcessEnv): string | undefined => {
+  const value = env.AI_USAGE_TOKEN?.trim();
+  if (!value) return undefined;
+  if (!/^[A-Za-z0-9._~+/=-]{32,256}$/.test(value)) throw new Error('AI_USAGE_TOKEN must be 32 to 256 letters, digits or . _ ~ + / = -');
+  return value;
+};
+
 export type HubConfig = {
   apps: AppTarget[];
   signingKey: string;
@@ -52,6 +59,8 @@ export type ServerConfig = HubConfig & {
   /** Apps whose backends may call /api/service (AI_SERVICE_TOKENS, hashes only). Empty: the routes are off. */
   serviceCallers: ServiceCaller[];
   /** Where security events go (SECURITY_EVENTS_URL) and this service's intake token (SECURITY_EVENTS_TOKEN). Either unset: no events are sent (#1606). */
+  /** AI_USAGE_TOKEN: bearer token for GET /api/internal/usage (the admin console). Unset: the route is off. */
+  usageToken: string | undefined;
   securityEventsUrl: string | undefined;
   securityEventsToken: string | undefined;
 };
@@ -70,6 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     authUrl: env.AUTH_INTERNAL_URL?.trim() || undefined,
     rootDomain: env.AI_ROOT_DOMAIN?.trim().toLowerCase() || undefined,
     serviceCallers: parseServiceCallers(env.AI_SERVICE_TOKENS),
+    usageToken: usageToken(env),
     securityEventsUrl: env.SECURITY_EVENTS_URL?.trim() || undefined,
     securityEventsToken: env.SECURITY_EVENTS_TOKEN?.trim() || undefined,
   };

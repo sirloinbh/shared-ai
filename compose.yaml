@@ -41,6 +41,8 @@ services:
       AI_ROOT_DOMAIN: ${AI_ROOT_DOMAIN:-daysofme.com}
       # App backends that may call /api/service: <caller>:<token>[:<app>+<app>], comma separated (#53).
       AI_SERVICE_TOKENS: ${AI_SERVICE_TOKENS:-}
+      # The admin console reads the month's usage per user at /api/internal/usage with this bearer token. Empty: the route is off.
+      AI_USAGE_TOKEN: ${AI_USAGE_TOKEN:-}
       # Security events for shared-security (#1606). Both set: aggregated events are sent; either empty: none are.
       SECURITY_EVENTS_URL: ${SECURITY_EVENTS_URL:-}
       SECURITY_EVENTS_TOKEN: ${SECURITY_EVENTS_TOKEN:-}
