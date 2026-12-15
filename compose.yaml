@@ -59,7 +59,8 @@ services:
       # with the alias <app>-api; it is never published through the proxy.
       # App backends call the service API (/api/service) at http://shared-ai-api:3111 on this network (#61).
       shared-ai: { aliases: [shared-ai-api] }
-      shared-auth: {}
+      # shared-auth's account page reads GET /api/chat/usage here (project-standards#1602).
+      shared-auth: { aliases: [shared-ai-api] }
 networks:
   # Created by the shared-auth compose project, which starts first. Locally, once: docker network create shared-auth
   shared-auth:
