@@ -3,9 +3,10 @@
 //   POST /api/chat/confirm  the owner's answer to a tool call that changes data
 // Browser access: the shared session cookie (checked with shared-auth), CORS only for <app>.<root domain> with
 // credentials, and the header `X-Requested-With: ai-shell` on every POST (a custom header forces a CORS preflight,
-// so a foreign page cannot send it). Only the owner (AI_OWNER_ID) may chat. Events, one JSON object per `data:` line:
+// so a foreign page cannot send it). Only the owner (AI_OWNER_ID) may chat, unless `openToUsers` lets every signed-in user in (#77); tool calls then carry the session user's ID. Events, one JSON object per `data:` line:
 //   start {conversationId}  text {delta}  tool_call {id, app, tool, input, readOnly, needsConfirmation}  tool_result {id, ok, summary}
-//   limit {message}  error {message}  done {conversationId}
+//   limit {message, scope}  error {message}  done {conversationId}   (scope: `user` for the user's own limit, `service` for the shared one)
+// GET /api/chat/usage answers the signed-in user's tokens this month and their limit (#77).
 // `start` comes first: the shell needs the id to answer a confirmation (POST /api/chat/confirm) while the stream is
 // still open, because `done` is sent only after that answer (#907).
 import { randomUUID } from 'node:crypto';
@@ -16,9 +17,11 @@ import { z } from 'zod';
 
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { ChatStore } from './chat-store.js';
+import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
 import { runToolLoop } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
+import { monthStart, userMonthTokens } from './usage.js';
 
 export type ChatDeps = {
   session: SessionCheck;
@@ -26,8 +29,14 @@ export type ChatDeps = {
   /** Undefined while no Claude key is set: the route answers 503. */
   caller: ClaudeCaller | undefined;
   hub: ToolHub;
-  /** The one user ID that may chat (AI_OWNER_ID). */
+  /** The owner's user ID (AI_OWNER_ID): always may chat and has no per-user token limit. */
   owner: string;
+  /** Every signed-in user may chat, with tool calls for their own ID (AI_OPEN_TO_USERS). Default: only the owner. */
+  openToUsers?: boolean;
+  /** The per-user monthly token limit shown by GET /api/chat/usage (AI_USER_MONTHLY_TOKEN_LIMIT). The caller enforces it. */
+  userMonthlyTokenLimit?: number | undefined;
+  /** For GET /api/chat/usage. Left out, that route answers 404. */
+  db?: Db;
   model: string;
   /** Subdomains of this domain may call from a browser. Unset: none. */
   rootDomain: string | undefined;
@@ -73,11 +82,11 @@ export function todayInSeoul(now: Date): { date: string; weekday: string } {
 export function systemPrompt(app: string, page: string, now: Date): string {
   const today = todayInSeoul(now);
   return [
-    "You are the assistant of the owner of a personal app portfolio. You can read and change the owner's data in the apps through your tools.",
-    `Today is ${today.date} (${today.weekday}) in the owner's time zone, Asia/Seoul. Use it for "today", "this week", "latest" and other relative dates instead of asking for a date.`,
-    `The owner is in the app "${app}" on the page "${page}". When a request names no app, it means this one: use the tools of "${app}" and do not read or change another app's data unless the owner names that app or asks about more than one app.`,
-    'The system asks the owner before any tool that changes data runs, so call the tool directly; do not ask for permission in text.',
-    'Answer briefly, in the language the owner writes in. Say so plainly when a tool failed or the owner refused a change.',
+    "You are the assistant of the user of a small portfolio of personal apps. You can read and change the user's own data in the apps through your tools.",
+    `Today is ${today.date} (${today.weekday}) in the user's time zone, Asia/Seoul. Use it for "today", "this week", "latest" and other relative dates instead of asking for a date.`,
+    `The user is in the app "${app}" on the page "${page}". When a request names no app, it means this one: use the tools of "${app}" and do not read or change another app's data unless the user names that app or asks about more than one app.`,
+    'The system asks the user before any tool that changes data runs, so call the tool directly; do not ask for permission in text.',
+    'Answer briefly, in the language the user writes in. Say so plainly when a tool failed or the user refused a change.',
   ].join('\n');
 }
 
@@ -112,21 +121,34 @@ export function createChatRouter(deps: ChatDeps): Router {
         return void res.status(204).end();
       }
     }
+    if (req.method === 'GET' && req.path === '/usage') return next();
     if (req.method !== 'POST') return void res.status(405).set('Allow', 'POST, OPTIONS').json({ error: 'Use POST' });
     if (req.get('x-requested-with') !== 'ai-shell') return void res.status(403).json({ error: 'Missing X-Requested-With header' });
     next();
   });
   router.use('/chat', express.json({ limit: '32kb' }));
 
-  /** The signed-in owner, or null after the error answer is sent. */
+  /** The signed-in user who may chat (the owner, or anyone when `openToUsers`), or null after the error answer is sent. */
   async function owner(req: Request, res: Response): Promise<SessionUser | null> {
     const result = await deps.session(req.headers.cookie);
-    if (result.status === 'ok' && result.user.id === deps.owner) return result.user;
+    if (result.status === 'ok' && (result.user.id === deps.owner || deps.openToUsers === true)) return result.user;
     if (result.status === 'unavailable') res.status(503).json({ error: 'The sign-in service does not answer' });
     else if (result.status === 'none') res.status(401).json({ error: 'Sign in first' });
     else res.status(403).json({ error: 'This account may not use the AI shell' });
     return null;
   }
+
+  // The signed-in user's own usage this month, for the account center and the shell (#77). It sits behind the guard
+  // above (CORS for an allowed origin only); a GET needs no guard header because it changes nothing.
+  router.get('/chat/usage', async (req, res) => {
+    if (!deps.db) return void res.status(404).json({ error: 'Not found' });
+    const result = await deps.session(req.headers.cookie);
+    if (result.status === 'unavailable') return void res.status(503).json({ error: 'The sign-in service does not answer' });
+    if (result.status === 'none') return void res.status(401).json({ error: 'Sign in first' });
+    const now = (deps.now ?? (() => new Date()))();
+    const unlimited = result.user.id === deps.owner || deps.userMonthlyTokenLimit === undefined;
+    res.json({ month: monthStart(now).toISOString().slice(0, 7), tokensUsed: await userMonthTokens(deps.db, result.user.id, now), tokenLimit: unlimited ? null : deps.userMonthlyTokenLimit });
+  });
 
   router.post('/chat/confirm', async (req, res) => {
     const user = await owner(req, res);
@@ -191,7 +213,7 @@ export function createChatRouter(deps: ChatDeps): Router {
         hub: deps.hub,
         request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
-        context: { conversationId, app: context.app, page: context.page, client: 'ai-shell' },
+        context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell' },
         approve: (_tool, _input, id) => {
           if (closed) return Promise.resolve(false);
           const key = `${conversationId}:${id}`;
@@ -217,8 +239,10 @@ export function createChatRouter(deps: ChatDeps): Router {
       await deps.store.save(conversationId, user.id, messages);
       send({ type: 'done', conversationId });
     } catch (err) {
-      if (err instanceof BudgetExceededError) send({ type: 'limit', message: 'The monthly AI limit is reached. It resets at the start of next month.' });
-      else {
+      if (err instanceof BudgetExceededError) {
+        const own = err.scope === 'user';
+        send({ type: 'limit', scope: err.scope, message: own ? 'You have used your monthly AI limit. It resets at the start of next month.' : 'The monthly AI limit is reached. It resets at the start of next month.' });
+      } else {
         console.error(`chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);
         send({ type: 'error', message: 'The assistant could not answer. Try again.' });
       }

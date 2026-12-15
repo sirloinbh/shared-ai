@@ -20,7 +20,7 @@ export type AppTool = {
 export type HubTool = AppTool & { app: string; tool: string };
 
 /** Who the hub calls for: the owner, the client (`stdio`, `ai-shell`, an MCP client ID), and the granted scopes. */
-export type CallContext = { client: string; scopes?: readonly string[] };
+export type CallContext = { client: string; scopes?: readonly string[]; /** Who the call acts for (the token's subject). Default: the hub's owner. */ owner?: string };
 
 export class ToolCallError extends Error {
   readonly status: number;
@@ -160,7 +160,7 @@ export class ToolHub {
     const app = this.options.apps.find((a) => a.name === tool.app);
     if (!app) throw new ToolCallError(404, `Unknown app ${tool.app}`);
     const scopes = !context.scopes || context.scopes.includes(tool.scope) ? [tool.scope] : [];
-    const token = this.options.signer.sign({ app: app.name, owner: this.options.owner, client: context.client, scopes, tool: tool.tool });
+    const token = this.options.signer.sign({ app: app.name, owner: context.owner ?? this.options.owner, client: context.client, scopes, tool: tool.tool });
     let response: Response;
     try {
       response = await this.options.fetch(`${app.url}/internal/tools/${encodeURIComponent(tool.tool)}`, {
