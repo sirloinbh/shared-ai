@@ -21,6 +21,7 @@ import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
 import { runToolLoop } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
+import type { SecurityEventSink } from './security-events.js';
 import { monthStart, userMonthTokens } from './usage.js';
 
 export type ChatDeps = {
@@ -35,6 +36,8 @@ export type ChatDeps = {
   openToUsers?: boolean;
   /** The per-user monthly token limit shown by GET /api/chat/usage (AI_USER_MONTHLY_TOKEN_LIMIT). The caller enforces it. */
   userMonthlyTokenLimit?: number | undefined;
+  /** Security events (#1606): limit reached, account refused. Left out: none. */
+  events?: SecurityEventSink;
   /** For GET /api/chat/usage. Left out, that route answers 404. */
   db?: Db;
   model: string;
@@ -134,7 +137,10 @@ export function createChatRouter(deps: ChatDeps): Router {
     if (result.status === 'ok' && (result.user.id === deps.owner || deps.openToUsers === true)) return result.user;
     if (result.status === 'unavailable') res.status(503).json({ error: 'The sign-in service does not answer' });
     else if (result.status === 'none') res.status(401).json({ error: 'Sign in first' });
-    else res.status(403).json({ error: 'This account may not use the AI shell' });
+    else {
+      if (result.status === 'ok') deps.events?.hit('tool_call.refused', 'chat_account', 'not_allowed');
+      res.status(403).json({ error: 'This account may not use the AI shell' });
+    }
     return null;
   }
 
@@ -241,6 +247,7 @@ export function createChatRouter(deps: ChatDeps): Router {
     } catch (err) {
       if (err instanceof BudgetExceededError) {
         const own = err.scope === 'user';
+        deps.events?.hit('ai.limit_reached', err.scope);
         send({ type: 'limit', scope: err.scope, message: own ? 'You have used your monthly AI limit. It resets at the start of next month.' : 'The monthly AI limit is reached. It resets at the start of next month.' });
       } else {
         console.error(`chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);

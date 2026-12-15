@@ -65,6 +65,12 @@ Every key is in [.env.example](.env.example). On the server the secret values co
 | `/sirloinbh/shared-ai/anthropic-api-key` | `ANTHROPIC_API_KEY` | shared-ai; optional (Claude calls are off without it) |
 | `/sirloinbh/shared/ai-tools-public-key` | `AI_TOOLS_PUBLIC_KEY` | each app that serves tools |
 
+## Security events (#1606)
+
+shared-ai reports abuse signals to shared-security (contract: `docs/sending-events.md` there): `ai.limit_reached` (scope `user` or `service`), `tool_call.refused` (a service caller asked for a tool it may not use, or a signed-in account the AI shell refused) and `rate_limit.hit` (the 429s of `/api/service`). Hits are counted in memory per type and key; one event per key goes out every minute with `count`, `window` and the top labels (tool names and reasons, never tool input, prompts or answers). A send runs in the background with a 2 second timeout, logs one line on failure and is dropped, so it never breaks a request.
+
+It is off until both `SECURITY_EVENTS_URL` and `SECURITY_EVENTS_TOKEN` are set. [User] The service must also join the Docker network `shared-security` (shared-security creates it) and the token must be added to shared-security's `INTAKE_TOKENS`; both come after shared-security is deployed.
+
 ## npm overrides
 
 `backend/package.json` pins four transitive packages with `overrides`. None was added for a security advisory (none is recorded in the history); each one pins the range a parent asks for to the exact version in the lock file, in line with the exact-pin rule (`backend/.npmrc` `save-exact`). Without the pin npm could float to a newer release inside the range (today `router` 2.3.0, `standardwebhooks` 1.3.0).

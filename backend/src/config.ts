@@ -51,6 +51,9 @@ export type ServerConfig = HubConfig & {
   rootDomain: string | undefined;
   /** Apps whose backends may call /api/service (AI_SERVICE_TOKENS, hashes only). Empty: the routes are off. */
   serviceCallers: ServiceCaller[];
+  /** Where security events go (SECURITY_EVENTS_URL) and this service's intake token (SECURITY_EVENTS_TOKEN). Either unset: no events are sent (#1606). */
+  securityEventsUrl: string | undefined;
+  securityEventsToken: string | undefined;
 };
 
 /** Reads the service settings from the environment. Every key is listed in .env.example. */
@@ -67,5 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     authUrl: env.AUTH_INTERNAL_URL?.trim() || undefined,
     rootDomain: env.AI_ROOT_DOMAIN?.trim().toLowerCase() || undefined,
     serviceCallers: parseServiceCallers(env.AI_SERVICE_TOKENS),
+    securityEventsUrl: env.SECURITY_EVENTS_URL?.trim() || undefined,
+    securityEventsToken: env.SECURITY_EVENTS_TOKEN?.trim() || undefined,
   };
 }

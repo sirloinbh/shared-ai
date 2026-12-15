@@ -6,12 +6,15 @@ import { ChatStore } from './chat-store.js';
 import { ClaudeCaller } from './claude.js';
 import { loadConfig } from './config.js';
 import { ToolHub } from './hub.js';
+import { securityEventsFor } from './security-events.js';
 import { createSessionCheck } from './session.js';
 import { createSigner } from './signing.js';
 import { latestReview, startWeeklyReviewScheduler } from './weekly-review.js';
 
 const config = loadConfig();
 const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5 });
+// Security events for shared-security (#1606): off (a no-op) until both SECURITY_EVENTS_URL and SECURITY_EVENTS_TOKEN are set.
+const events = securityEventsFor(config.securityEventsUrl, config.securityEventsToken);
 const hub = new ToolHub({ apps: config.apps, signer: createSigner(config.signingKey), owner: config.owner });
 // The hub is kept fresh here for the AI shell (#612); the health check shows which apps answer.
 await hub.start(config.refreshMs);
@@ -21,18 +24,18 @@ const caller = config.anthropicApiKey
   ? new ClaudeCaller({ client: new Anthropic({ apiKey: config.anthropicApiKey }), db: pool, monthlyTokenLimit: config.monthlyTokenLimit, userMonthlyTokenLimit: config.userMonthlyTokenLimit, unlimitedUserIds: [config.owner] })
   : undefined;
 const chat = config.authUrl
-  ? { session: createSessionCheck({ authUrl: config.authUrl }), store: new ChatStore(pool), caller, hub, owner: config.owner, openToUsers: config.openToUsers, userMonthlyTokenLimit: config.userMonthlyTokenLimit, db: pool, model: config.model, rootDomain: config.rootDomain }
+  ? { session: createSessionCheck({ authUrl: config.authUrl }), store: new ChatStore(pool), caller, hub, owner: config.owner, openToUsers: config.openToUsers, userMonthlyTokenLimit: config.userMonthlyTokenLimit, db: pool, model: config.model, rootDomain: config.rootDomain, events }
   : undefined;
 if (!chat) console.error('WARNING: AUTH_INTERNAL_URL is not set, so /api/chat is off');
 else if (config.owner === 'owner') console.error('WARNING: AI_OWNER_ID is not set, so no one may use /api/chat');
 
-const capture = chat ? { session: chat.session, caller, hub, owner: config.owner, model: config.model } : undefined;
+const capture = chat ? { session: chat.session, caller, hub, owner: config.owner, model: config.model, events } : undefined;
 const today = chat ? { session: chat.session, hub, owner: config.owner } : undefined;
 const review = chat ? { session: chat.session, db: pool, owner: config.owner } : undefined;
 // The weekly review (#1316) needs a Claude key; the check is cheap when it is not Sunday evening.
 if (caller) startWeeklyReviewScheduler({ db: pool, caller, hub, model: config.model });
 
 // App backends call /api/service with a bearer token; only the token hashes are configured (#53).
-const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model, latestReview: () => latestReview(pool) } : undefined;
+const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model, events, latestReview: () => latestReview(pool) } : undefined;
 const app = createApp({ ping: async () => void (await pool.query('select 1')), apps: () => hub.apps(), chat, capture, review, today, service });
 app.listen(config.port, () => console.log(`ai http://localhost:${config.port} (tools from: ${hub.apps().join(', ') || 'no app yet'})`));
