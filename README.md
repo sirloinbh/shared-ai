@@ -65,6 +65,8 @@ Every key is in [.env.example](.env.example). On the server the secret values co
 | `/sirloinbh/shared-ai/anthropic-api-key` | `ANTHROPIC_API_KEY` | shared-ai; optional (Claude calls are off without it) |
 | `/sirloinbh/shared/ai-tools-public-key` | `AI_TOOLS_PUBLIC_KEY` | each app that serves tools |
 
+**Burst limit on `/api/chat`.** Besides the monthly token limit, a user other than the owner may start 20 turns a minute and run 2 at once; more answers 429 with `Retry-After` (and counts as a `rate_limit.hit` event). The owner is exempt. The counters are in memory and reset on restart.
+
 ## Security events (#1606)
 
 shared-ai reports abuse signals to shared-security (contract: `docs/sending-events.md` there): `ai.limit_reached` (scope `user` or `service`), `tool_call.refused` (a service caller asked for a tool it may not use, or a signed-in account the AI shell refused) and `rate_limit.hit` (the 429s of `/api/service`). Hits are counted in memory per type and key; one event per key goes out every minute with `count`, `window` and the top labels (tool names and reasons, never tool input, prompts or answers). A send runs in the background with a 2 second timeout, logs one line on failure and is dropped, so it never breaks a request.

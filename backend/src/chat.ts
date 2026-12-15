@@ -36,6 +36,9 @@ export type ChatDeps = {
   openToUsers?: boolean;
   /** The per-user monthly token limit shown by GET /api/chat/usage (AI_USER_MONTHLY_TOKEN_LIMIT). The caller enforces it. */
   userMonthlyTokenLimit?: number | undefined;
+  /** Turns one user (not the owner) may start per minute (default 20) and run at the same time (default 2). The monthly token limit alone does not stop a burst. */
+  userTurnsPerMinute?: number;
+  userMaxConcurrent?: number;
   /** Security events (#1606): limit reached, account refused. Left out: none. */
   events?: SecurityEventSink;
   /** For GET /api/chat/usage. Left out, that route answers 404. */
@@ -108,6 +111,20 @@ export function createChatRouter(deps: ChatDeps): Router {
   const router = Router();
   const pending = new Map<string, Pending>();
   const busy = new Set<string>();
+  const turnTimes = new Map<string, number[]>();
+  const running = new Map<string, number>();
+  const turnsPerMinute = deps.userTurnsPerMinute ?? 20;
+  const maxConcurrent = deps.userMaxConcurrent ?? 2;
+  /** True when this user started too many turns in the last minute (counts the new one). The owner is exempt. */
+  const tooFast = (userId: string): boolean => {
+    if (userId === deps.owner) return false;
+    const now = Date.now();
+    const recent = (turnTimes.get(userId) ?? []).filter((t) => now - t < 60_000);
+    recent.push(now);
+    turnTimes.set(userId, recent);
+    if (turnTimes.size > 1000) for (const [id, times] of turnTimes) if (times.every((t) => now - t >= 60_000)) turnTimes.delete(id);
+    return recent.length > turnsPerMinute;
+  };
   const confirmMs = deps.confirmMs ?? 120_000;
   const keepAliveMs = deps.keepAliveMs ?? 15_000;
   const newId = deps.newId ?? randomUUID;
@@ -177,6 +194,10 @@ export function createChatRouter(deps: ChatDeps): Router {
     if (!body.success) return void res.status(400).json({ error: 'Invalid request' });
     if (!deps.caller) return void res.status(503).json({ error: 'The AI service has no Claude key yet' });
     const { messages: input, context } = body.data;
+    if (tooFast(user.id)) {
+      deps.events?.hit('rate_limit.hit', 'ai_chat');
+      return void res.status(429).set('Retry-After', '60').json({ error: 'Too many requests. Wait a minute.' });
+    }
 
     let conversationId = body.data.conversationId;
     let history: Anthropic.MessageParam[] = [];
@@ -190,6 +211,12 @@ export function createChatRouter(deps: ChatDeps): Router {
     }
     if (history.length >= MAX_HISTORY_MESSAGES) return void res.status(409).json({ error: 'This conversation is too long: start a new one' });
     if (busy.has(conversationId)) return void res.status(409).json({ error: 'This conversation is still answering' });
+    const isOwner = user.id === deps.owner;
+    if (!isOwner && (running.get(user.id) ?? 0) >= maxConcurrent) {
+      deps.events?.hit('rate_limit.hit', 'ai_chat_concurrent');
+      return void res.status(429).set('Retry-After', '10').json({ error: 'Too many answers are running. Wait for one to finish.' });
+    }
+    running.set(user.id, (running.get(user.id) ?? 0) + 1);
     busy.add(conversationId);
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
@@ -256,6 +283,9 @@ export function createChatRouter(deps: ChatDeps): Router {
     } finally {
       clearInterval(keepAlive);
       busy.delete(conversationId);
+      const left = (running.get(user.id) ?? 1) - 1;
+      if (left > 0) running.set(user.id, left);
+      else running.delete(user.id);
       res.end();
     }
   });
