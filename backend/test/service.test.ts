@@ -12,6 +12,7 @@ import { loadConfig } from '../src/config.js';
 import type { Db } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
 import { authenticateService, parseServiceCallers } from '../src/service-auth.js';
+import type { SecurityEventSink } from '../src/security-events.js';
 import { createSigner } from '../src/signing.js';
 import type { WeeklyReview } from '../src/weekly-review.js';
 import { startFakeApp } from './fake-app.js';
@@ -46,7 +47,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; latestReview?: () => Promise<WeeklyReview | undefined> } = {}) {
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; latestReview?: () => Promise<WeeklyReview | undefined>; events?: SecurityEventSink } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -79,6 +80,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
       keepAliveMs: 60_000,
       requestsPerMinute: options.requestsPerMinute,
       latestReview: options.latestReview,
+      events: options.events,
       newId: () => '11111111-1111-4111-8111-111111111111',
       log: (line) => logs.push(line),
     },
@@ -316,6 +318,21 @@ test('without a review reader the weekly review route answers 404', async () => 
   const s = await setup();
   try {
     assert.equal((await s.post('/api/service/weekly-review', {})).status, 404);
+  } finally {
+    await s.close();
+  }
+});
+
+test('refused tool calls and a burst of 429s are counted as events without any input', async () => {
+  const hits: string[][] = [];
+  const events: SecurityEventSink = { hit: (...args) => void hits.push(args as string[]), flush: async () => {}, close: async () => {} };
+  const s = await setup({ events, requestsPerMinute: 3 });
+  try {
+    assert.equal((await s.post('/api/service/tools/workout_memo__add_workout', { input: { secret: 'do-not-send' } })).status, 403);
+    for (let i = 0; i < 5; i += 1) await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
+    assert.deepEqual(hits[0], ['tool_call.refused', 'dev-career-portfolio', 'workout_memo__add_workout:write_not_allowed']);
+    assert.ok(hits.filter((h) => h[0] === 'rate_limit.hit').length >= 2);
+    assert.ok(!JSON.stringify(hits).includes('do-not-send'));
   } finally {
     await s.close();
   }

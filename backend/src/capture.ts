@@ -15,6 +15,7 @@ import { z } from 'zod';
 
 import { summaryOf, textOf, todayInSeoul } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { claudeTools } from './loop.js';
 import type { SessionCheck } from './session.js';
@@ -30,6 +31,8 @@ export type CaptureDeps = {
   ttlMs?: number;
   newId?: () => string;
   now?: () => Date;
+  /** Security events (#1606). Left out: none. */
+  events?: SecurityEventSink;
 };
 
 const MAX_PROPOSALS = 10;
@@ -105,6 +108,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
       }
       res.json({ captureId, proposals: [...proposals.values()].map((p) => p.proposal), note: textOf(message) });
     } catch (err) {
+      if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
       if (err instanceof BudgetExceededError) return void res.status(429).json({ error: 'The monthly AI limit is reached. It resets at the start of next month.' });
       console.error(`capture: request failed (${err instanceof Error ? err.name : 'unknown'})`);
       res.status(502).json({ error: 'The assistant could not answer. Try again.' });

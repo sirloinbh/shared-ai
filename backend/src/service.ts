@@ -16,6 +16,7 @@ import { rateLimit } from 'express-rate-limit';
 import { BodySchema, summaryOf, systemPrompt, textOf } from './chat.js';
 import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { runToolLoop, type ToolSource } from './loop.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
@@ -38,6 +39,8 @@ export type ServiceDeps = {
   now?: () => Date;
   /** One line per request: caller, route, tool, status. Never the token, the input, or the answer. */
   log?: (line: string) => void;
+  /** Security events (#1606): refused tool calls, limit hits, rate limiting. Left out: none. */
+  events?: SecurityEventSink;
 };
 
 /** A tool a service caller may use: it only reads (annotation and scope agree) and its app is allowed. */
@@ -78,7 +81,10 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       limit: deps.requestsPerMinute ?? 120,
       standardHeaders: 'draft-7',
       legacyHeaders: false,
-      handler: (_req, res) => void res.status(429).json({ error: 'Too many requests' }),
+      handler: (_req, res) => {
+        deps.events?.hit('rate_limit.hit', 'ai_service');
+        res.status(429).json({ error: 'Too many requests' });
+      },
     }),
   );
   router.use('/service', (req, res, next) => {
@@ -102,14 +108,19 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       note(caller.name, 'tools', status, name);
       res.status(status).json(body);
     };
+    // A refused call is counted by caller and tool name only (never the input).
+    const refuse = (reason: string, body: Record<string, unknown>) => {
+      deps.events?.hit('tool_call.refused', caller.name, `${name}:${reason}`);
+      return reply(403, body);
+    };
     const input = (req.body as { input?: unknown } | undefined)?.input;
     if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) return reply(400, { error: 'input must be an object' });
     const tool = deps.hub.get(name);
     if (!tool) return reply(404, { error: `Unknown tool ${name}` });
     // A write tool runs only when it is on this caller's write list; every other tool that changes data is refused.
     const write = !tool.annotations.readOnlyHint || !tool.scope.endsWith(':read');
-    if (write && !writable(name, tool, caller)) return reply(403, { error: 'This tool changes data; service callers may only read' });
-    if (!write && !readable(tool, caller)) return reply(403, { error: `Tool ${name} is not available to this caller` });
+    if (write && !writable(name, tool, caller)) return refuse('write_not_allowed', { error: 'This tool changes data; service callers may only read' });
+    if (!write && !readable(tool, caller)) return refuse('not_available', { error: `Tool ${name} is not available to this caller` });
     try {
       // A write call asks for the write scope only; the app checks it and writes the audit row with client service:<caller>.
       const result = write ? await deps.hub.call(name, input ?? {}, { client: `service:${caller.name}`, scopes: [tool.scope] }) : await viewFor(deps.hub, caller).call(name, input ?? {}, { client: `service:${caller.name}` });
@@ -192,6 +203,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       await deps.store.save(conversationId, deps.owner, messages);
       send({ type: 'done', conversationId });
     } catch (err) {
+      if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
       if (err instanceof BudgetExceededError) send({ type: 'limit', message: 'The monthly AI limit is reached. It resets at the start of next month.' });
       else {
         console.error(`service chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);
