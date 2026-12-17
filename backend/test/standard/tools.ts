@@ -62,6 +62,14 @@ export function defineTool<S extends ToolInput, D extends AuditDb = AuditDb>(too
   return tool;
 }
 
+/** The database setting the row-level security policies read (docs/user-data.md). */
+const USER_SETTING = 'app.user_id';
+
+/** Sets the caller as the database user for the open transaction only (`set_config(..., true)`). */
+async function setCaller(client: AuditDb, owner: string) {
+  await client.query('SELECT set_config($1, $2, true)', [USER_SETTING, owner]);
+}
+
 /** A pg Pool: `query` for read tools and audit rows, `connect` for a write tool's transaction. */
 export type ToolPool<D extends AuditDb = AuditDb> = D & { connect: () => Promise<D & TxClient> };
 
@@ -233,9 +241,14 @@ export function registerToolRoutes<D extends AuditDb>(
   const log = options.log ?? logToolError;
   // The rows for a denied, invalid, or failed call and the row of a read are best effort: if the audit table or the
   // connection is broken, the caller still gets the original answer or error, and the failed write is logged.
-  const auditSoft = async (db: AuditDb, entry: AuditEntry) => {
+  const auditSoft = async (owner: string, entry: AuditEntry) => {
     try {
-      await writeAudit(db, entry);
+      // As the caller (#1668): audit_log has a forced row-level security policy on `user_id`, so under a role it applies
+      // to, a row written with no `app.user_id` is refused. The setting lasts for this transaction only.
+      await withTransaction(options.pool, async (client) => {
+        await setCaller(client, owner);
+        await writeAudit(client, entry);
+      });
     } catch (err) {
       log('Tool audit row could not be written', err);
     }
@@ -267,12 +280,12 @@ export function registerToolRoutes<D extends AuditDb>(
         requestId: typeof requestId === 'string' ? requestId : null,
       } satisfies Partial<AuditEntry>;
       if (!who.scopes.includes(`${options.app}:${tool.access}`)) {
-        await auditSoft(options.pool, { ...audit, result: 'denied' });
+        await auditSoft(who.owner, { ...audit, result: 'denied' });
         throw new CallError(403, `Scope ${options.app}:${tool.access} is required`);
       }
       const checked = await tool.input['~standard'].validate(req.body ?? {});
       if (checked.issues) {
-        await auditSoft(options.pool, { ...audit, result: 'error' });
+        await auditSoft(who.owner, { ...audit, result: 'error' });
         throw new CallError(400, checked.issues.map((issue) => issue.message).join(', ') || 'Invalid input');
       }
       if (tool.access === 'read') {
@@ -280,16 +293,17 @@ export function registerToolRoutes<D extends AuditDb>(
         try {
           outcome = await tool.run(checked.value, { db: options.pool, caller: who });
         } catch (err) {
-          await auditSoft(options.pool, { ...audit, result: 'error' });
+          await auditSoft(who.owner, { ...audit, result: 'error' });
           throw err;
         }
-        await auditSoft(options.pool, { ...audit, entityId: outcome.entityId ?? null });
+        await auditSoft(who.owner, { ...audit, entityId: outcome.entityId ?? null });
         res.json({ result: outcome.result });
         return;
       }
       let outcome: ToolOutcome;
       try {
         outcome = await withTransaction(options.pool, async (client) => {
+          await setCaller(client, who.owner);
           const done = await tool.run(checked.value, { db: client, caller: who });
           await writeAudit(client, {
             ...audit,
@@ -301,7 +315,7 @@ export function registerToolRoutes<D extends AuditDb>(
         });
       } catch (err) {
         // The change rolled back with its row; this row records the failed attempt.
-        await auditSoft(options.pool, { ...audit, result: 'error' });
+        await auditSoft(who.owner, { ...audit, result: 'error' });
         throw err;
       }
       res.json({ result: outcome.result });

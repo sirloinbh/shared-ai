@@ -1,5 +1,5 @@
 {
-  "centralSha": "10adb9c0b3c7607d981bab7f541d1ca4764477ef",
+  "centralSha": "d2977a4a5e926add3a4f1364eba81937745bf834",
   "profile": "service",
   "project": null,
   "files": {
@@ -219,7 +219,7 @@
     },
     "backend/test/standard/tools.ts": {
       "mode": "full",
-      "sha256": "ebbb4ec89710d1f410ad274c617715f2cef21415c4ffd7fabdb400fc3e2c06c1",
+      "sha256": "4da3c0a447a5daee2b66e502a75d908b6f8f831d4199a0a6705033bb28f5011a",
       "source": "templates/app/backend/src/standard/tools.ts"
     },
     "CLAUDE.md": {
@@ -249,7 +249,7 @@
     },
     "deploy/backup.sh": {
       "mode": "full",
-      "sha256": "4e6be77ff6ae9eced50f9465f8cc430ff53b93fc3546145d2c9fc2ef2fcbcd21",
+      "sha256": "589841bb9b6e965bdf5cf936bc428d4abebf3763fb21fa8b88962b2370708a3c",
       "source": "templates/deploy/deploy/backup.sh.tmpl"
     },
     "deploy/backup.timer": {
@@ -289,7 +289,7 @@
     },
     "deploy/report.sh": {
       "mode": "full",
-      "sha256": "1f23b828e40cb94c32e72526cd4e798849d5fe21744fc84ff9b57ad8e37004f7",
+      "sha256": "21774e9ce54e92566ae002d0abc2208ac19752e06314661643366040aec4ceea",
       "source": "templates/deploy/deploy/report.sh.tmpl"
     },
     "deploy/report.timer": {
