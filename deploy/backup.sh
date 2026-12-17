@@ -9,6 +9,12 @@
 # Started daily by shared-ai-backup.timer, weekly by shared-ai-restore-check.timer,
 # and by remote-deploy.sh before each deploy (label "predeploy").
 set -euo pipefail
+# Run as the timer user (ubuntu), never with sudo (#1679). A root run cannot open the lock file ubuntu owns, and the exit handler
+# below would still record a failing backup signal that ubuntu cannot replace. Refuse before the handler is armed.
+if [ "$(id -u)" = 0 ]; then
+  echo "backup.sh must run as the app user (ubuntu), not as root: run 'bash deploy/backup.sh ...' without sudo" >&2
+  exit 2
+fi
 cd /opt/shared-ai
 db=ai
 dir=/var/backups/$db
