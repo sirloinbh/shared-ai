@@ -72,6 +72,8 @@ web_vitals() {
 # Feedback and usage counts (#1328), each as one line; nothing without the tables or rows. Only numbers and action names leave the database.
 feedback_sql="SELECT count(*) FROM feedback WHERE created_at > now() - interval '24 hours'"
 usage_sql="SELECT string_agg(action || ' ' || n, ', ' ORDER BY n DESC, action) FROM (SELECT action, sum(count) AS n FROM usage_counts WHERE day >= (now() AT TIME ZONE 'Asia/Seoul')::date - 1 GROUP BY action ORDER BY n DESC, action LIMIT 10) t"
+# Active users per day (#1328, ACTIVE_USERS_SQL): only counts of hashed rows; nothing without the table.
+active_sql="SELECT string_agg(day || ' ' || n, ', ' ORDER BY day) FROM (SELECT day, count(*) AS n FROM usage_users WHERE day >= (now() AT TIME ZONE 'Asia/Seoul')::date - 1 GROUP BY day) t"
 db_text() {
   local dbc
   dbc=$(project_ids --filter label=com.docker.compose.service=db | head -n 1)
@@ -79,11 +81,13 @@ db_text() {
   docker exec "$dbc" sh -c 'psql -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$0"' "$1" 2> /dev/null || true
 }
 feedback_usage() {
-  local new used
+  local new used active
   new=$(db_text "$feedback_sql" | tr -d '[:space:]')
   case "$new" in '' | 0 | *[!0-9]*) ;; *) echo "feedback (24h): $new new" ;; esac
   used=$(db_text "$usage_sql")
   if [ -n "$used" ]; then echo "usage (2 days): $used"; fi
+  active=$(db_text "$active_sql")
+  if [ -n "$active" ]; then echo "active users (2 days): $active"; fi
 }
 
 # Start of the error window: the time of the last successful send, else 24 hours back.
