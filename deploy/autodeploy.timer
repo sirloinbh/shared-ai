@@ -7,6 +7,8 @@ Description=Check origin/main of shared-ai for a new CI-passed commit every 2 mi
 OnBootSec=3min 110s
 OnUnitActiveSec=2min
 AccuracySec=15s
+# A random delay of up to 30 seconds keeps the apps' timers from all calling GitHub in the same second (#1704).
+RandomizedDelaySec=30s
 
 [Install]
 WantedBy=timers.target

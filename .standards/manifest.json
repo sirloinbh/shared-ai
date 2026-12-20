@@ -1,5 +1,5 @@
 {
-  "centralSha": "706a11550f610cf8067b7d522472f73df5a945fd",
+  "centralSha": "1d4123920ee22d92d73229232e0b80a421329e53",
   "profile": "service",
   "project": null,
   "files": {
@@ -234,12 +234,12 @@
     },
     "deploy/autodeploy.sh": {
       "mode": "full",
-      "sha256": "36732c7f7c1b5b451796ae3baec21dac0271b821b7217cc8f1f4cbbee6e6b7be",
+      "sha256": "182b94ae08cfdd2e529cd289986172eca5f09bdc78ec662f2ff4c4cc568882c6",
       "source": "templates/deploy/deploy/autodeploy.sh.tmpl"
     },
     "deploy/autodeploy.timer": {
       "mode": "full",
-      "sha256": "f73560511e592c4d30914f1a816a77280b65a5fa8c59e8acb77e71a43341c744",
+      "sha256": "d4fb1e1548adf58d123f2a6876ee1eeee74d574d6a170907a9938c1571e37441",
       "source": "templates/deploy/deploy/autodeploy.timer.tmpl"
     },
     "deploy/backup.service": {
