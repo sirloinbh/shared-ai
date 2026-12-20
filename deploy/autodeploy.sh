@@ -108,8 +108,30 @@ fi
 
 # A failed call (rate limit of the unauthenticated API, network) must not end the run silently: say so, signal, and try again
 # on the next run (#871). The state is empty when curl failed, because ci_state then reads nothing.
-if ! state=$(curl -fsS -m 30 -H 'Accept: application/vnd.github+json' \
-  "https://api.github.com/repos/$repo/actions/runs?head_sha=$full&per_page=100" | ci_state 2> /dev/null) || [ -z "$state" ]; then
+# The unauthenticated API allows 60 calls an hour per server IP and every app waits for CI on the same IP, so the runs answer is
+# fetched with its ETag (#1704): .autodeploy-runs holds "<commit> <etag>" on the first line and the answer after it. While the
+# commit is the same, If-None-Match makes GitHub answer 304, which does not count against the limit, and the stored answer is used.
+runs_cache=.autodeploy-runs
+cached_etag=
+if [ "$(head -n 1 "$runs_cache" 2> /dev/null | cut -d' ' -f1)" = "$full" ]; then
+  cached_etag=$(head -n 1 "$runs_cache" | cut -d' ' -f2-)
+fi
+etag_args=()
+[ -z "$cached_etag" ] || etag_args=(-H "If-None-Match: $cached_etag")
+resp_headers=$(mktemp)
+state=
+if runs=$(curl -fsS -m 30 -D "$resp_headers" -H 'Accept: application/vnd.github+json' ${etag_args[@]+"${etag_args[@]}"} \
+  "https://api.github.com/repos/$repo/actions/runs?head_sha=$full&per_page=100"); then
+  if [ -z "$runs" ] && [ -n "$cached_etag" ] && grep -qi '^HTTP/[0-9.]* 304' "$resp_headers"; then
+    runs=$(tail -n +2 "$runs_cache")
+  else
+    new_etag=$(grep -i '^etag:' "$resp_headers" | head -n 1 | cut -d' ' -f2- | tr -d '\r' || true)
+    if [ -n "$runs" ] && [ -n "$new_etag" ]; then { echo "$full $new_etag"; echo "$runs"; } > "$runs_cache"; fi
+  fi
+  state=$(printf '%s' "$runs" | ci_state 2> /dev/null) || state=
+fi
+rm -f "$resp_headers"
+if [ -z "$state" ]; then
   say "could not read the CI state of $sha from GitHub; trying again on the next run"
   signal fail "could not read the CI state of $sha from GitHub"
   exit 0
