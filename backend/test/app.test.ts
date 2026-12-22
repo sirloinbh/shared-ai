@@ -27,6 +27,13 @@ test('health answers 200 with the apps that answer, or 503 when the database is 
   });
 });
 
+test('AI_PLAN_TOKEN_LIMITS is a list of plan:tokens and a typo stops the start (#34)', () => {
+  const env = { AI_TOOLS_SIGNING_KEY: 'k', DATABASE_URL: 'postgres://x', AI_MONTHLY_TOKEN_LIMIT: '5000000' };
+  assert.deepEqual(loadConfig(env).planTokenLimits, {});
+  assert.deepEqual(loadConfig({ ...env, AI_PLAN_TOKEN_LIMITS: 'free:200000, plus:1000000' }).planTokenLimits, { free: 200000, plus: 1000000 });
+  for (const bad of ['free', 'free:0', 'free:abc', 'Free:5', 'free:5;plus:6']) assert.throws(() => loadConfig({ ...env, AI_PLAN_TOKEN_LIMITS: bad }), /AI_PLAN_TOKEN_LIMITS/);
+});
+
 test('the config needs the signing key, the database, and a positive monthly token limit', () => {
   const env = { AI_TOOLS_SIGNING_KEY: 'k', DATABASE_URL: 'postgres://x', AI_MONTHLY_TOKEN_LIMIT: '5000000' };
   const config = loadConfig(env);

@@ -62,6 +62,8 @@ export type ServerConfig = HubConfig & {
   credit: CreditCycle | undefined;
   /** Tokens one user may use per month (AI_USER_MONTHLY_TOKEN_LIMIT); the owner is exempt. */
   userMonthlyTokenLimit: number;
+  /** Tokens per month by plan (AI_PLAN_TOKEN_LIMITS=`free:200000,plus:1000000`); a plan not listed gets `userMonthlyTokenLimit` (#34). */
+  planTokenLimits: Record<string, number>;
   /** Every signed-in user may use the AI shell (AI_OPEN_TO_USERS=true). Default: only the owner. */
   openToUsers: boolean;
   anthropicApiKey: string | undefined;
@@ -79,6 +81,17 @@ export type ServerConfig = HubConfig & {
   securityEventsToken: string | undefined;
 };
 
+/** `free:200000,plus:1000000` as a map. A malformed entry stops the start: a typo must not silently remove a cap. */
+export function parsePlanLimits(value: string | undefined): Record<string, number> {
+  const limits: Record<string, number> = {};
+  for (const entry of (value ?? '').split(',').map((e) => e.trim()).filter(Boolean)) {
+    const match = /^([a-z][a-z0-9_-]{0,31}):([1-9][0-9]*)$/.exec(entry);
+    if (!match) throw new Error('AI_PLAN_TOKEN_LIMITS must look like free:200000,plus:1000000');
+    limits[match[1]!] = Number(match[2]);
+  }
+  return limits;
+}
+
 /** Reads the service settings from the environment. Every key is listed in .env.example. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
@@ -88,6 +101,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     monthlyTokenLimit: positiveInt(env, 'AI_MONTHLY_TOKEN_LIMIT'),
     credit: creditCycle(env),
     userMonthlyTokenLimit: positiveInt(env, 'AI_USER_MONTHLY_TOKEN_LIMIT', 200_000),
+    planTokenLimits: parsePlanLimits(env.AI_PLAN_TOKEN_LIMITS),
     openToUsers: env.AI_OPEN_TO_USERS?.trim().toLowerCase() === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || undefined,
     model: env.CLAUDE_MODEL?.trim() || 'claude-opus-5-5',

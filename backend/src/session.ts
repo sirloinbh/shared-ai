@@ -2,7 +2,8 @@
 // the parent domain; this service asks shared-auth who it is over the private `shared-auth` Docker network, like
 // @sirloinbh/auth-client does in the apps. It is written out here so the service needs no private package.
 
-export type SessionUser = { id: string; email: string | null };
+/** `plan` is the plan shared-auth puts in the session (`free` when billing is down); null when it is not there. */
+export type SessionUser = { id: string; email: string | null; plan?: string | null };
 
 export type SessionResult = { status: 'ok'; user: SessionUser } | { status: 'none' } | { status: 'unavailable' };
 
@@ -53,7 +54,8 @@ export function createSessionCheck(options: SessionCheckOptions): SessionCheck {
     }
     const id = body?.user?.id;
     if (typeof id !== 'string' || !id) return { status: 'none' };
-    const user = { id, email: typeof body?.user?.email === 'string' ? body.user.email : null };
+    const plan = (body?.user as { plan?: unknown } | undefined)?.plan;
+    const user = { id, email: typeof body?.user?.email === 'string' ? body.user.email : null, plan: typeof plan === 'string' && plan ? plan : null };
     if (cache.size >= 100) cache.delete(cache.keys().next().value as string);
     cache.set(token, { user, until: now() + cacheMs });
     return { status: 'ok', user };
