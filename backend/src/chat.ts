@@ -36,6 +36,8 @@ export type ChatDeps = {
   openToUsers?: boolean;
   /** The per-user monthly token limit shown by GET /api/chat/usage (AI_USER_MONTHLY_TOKEN_LIMIT). The caller enforces it. */
   userMonthlyTokenLimit?: number | undefined;
+  /** Tokens per month by plan (AI_PLAN_TOKEN_LIMITS); a plan not listed gets `userMonthlyTokenLimit` (#34). */
+  planTokenLimits?: Record<string, number>;
   /** Turns one user (not the owner) may start per minute (default 20) and run at the same time (default 2). The monthly token limit alone does not stop a burst. */
   userTurnsPerMinute?: number;
   userMaxConcurrent?: number;
@@ -109,6 +111,8 @@ export function summaryOf(result: Anthropic.ToolResultBlockParam): string {
 
 export function createChatRouter(deps: ChatDeps): Router {
   const router = Router();
+  /** The monthly token cap of this user: their plan's, else the default; undefined means none. */
+  const limitFor = (user: SessionUser): number | undefined => (user.plan ? deps.planTokenLimits?.[user.plan] : undefined) ?? deps.userMonthlyTokenLimit;
   const pending = new Map<string, Pending>();
   const busy = new Set<string>();
   const turnTimes = new Map<string, number[]>();
@@ -169,8 +173,9 @@ export function createChatRouter(deps: ChatDeps): Router {
     if (result.status === 'unavailable') return void res.status(503).json({ error: 'The sign-in service does not answer' });
     if (result.status === 'none') return void res.status(401).json({ error: 'Sign in first' });
     const now = (deps.now ?? (() => new Date()))();
-    const unlimited = result.user.id === deps.owner || deps.userMonthlyTokenLimit === undefined;
-    res.json({ month: monthStart(now).toISOString().slice(0, 7), tokensUsed: await userMonthTokens(deps.db, result.user.id, now), tokenLimit: unlimited ? null : deps.userMonthlyTokenLimit });
+    const limit = limitFor(result.user);
+    const unlimited = result.user.id === deps.owner || limit === undefined;
+    res.json({ month: monthStart(now).toISOString().slice(0, 7), tokensUsed: await userMonthTokens(deps.db, result.user.id, now), tokenLimit: unlimited ? null : limit });
   });
 
   router.post('/chat/confirm', async (req, res) => {
@@ -240,24 +245,30 @@ export function createChatRouter(deps: ChatDeps): Router {
       }
     });
 
+    const ask = (_toolName: string, id: string): Promise<boolean> => {
+      if (closed) return Promise.resolve(false);
+      const key = `${conversationId}:${id}`;
+      mine.add(key);
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          pending.delete(key);
+          resolve(false);
+        }, confirmMs);
+        pending.set(key, { owner: user.id, resolve, timer });
+      });
+    };
     try {
       const { messages } = await runToolLoop({
         caller: deps.caller,
         hub: deps.hub,
         request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
-        context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell' },
-        approve: (_tool, _input, id) => {
-          if (closed) return Promise.resolve(false);
-          const key = `${conversationId}:${id}`;
-          mine.add(key);
-          return new Promise<boolean>((resolve) => {
-            const timer = setTimeout(() => {
-              pending.delete(key);
-              resolve(false);
-            }, confirmMs);
-            pending.set(key, { owner: user.id, resolve, timer });
-          });
+        context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell', userTokenLimit: limitFor(user) },
+        approve: async (tool, _input, id) => {
+          // A change that was not confirmed (refused, timed out, or the stream closed) is a security event (#34).
+          const answer = await ask(tool.name, id);
+          if (!answer) deps.events?.hit('tool_call.refused', 'write_not_confirmed', tool.name);
+          return answer;
         },
         hooks: {
           onMessage: (message) => {

@@ -26,7 +26,7 @@ const caller = config.anthropicApiKey
   ? new ClaudeCaller({ client: new Anthropic({ apiKey: config.anthropicApiKey }), db: pool, monthlyTokenLimit: config.monthlyTokenLimit, credit: config.credit, userMonthlyTokenLimit: config.userMonthlyTokenLimit, unlimitedUserIds: [config.owner] })
   : undefined;
 const chat = config.authUrl
-  ? { session: createSessionCheck({ authUrl: config.authUrl }), store: new ChatStore(pool), caller, hub, owner: config.owner, openToUsers: config.openToUsers, userMonthlyTokenLimit: config.userMonthlyTokenLimit, db: pool, model: config.model, rootDomain: config.rootDomain, events }
+  ? { session: createSessionCheck({ authUrl: config.authUrl }), store: new ChatStore(pool), caller, hub, owner: config.owner, openToUsers: config.openToUsers, userMonthlyTokenLimit: config.userMonthlyTokenLimit, planTokenLimits: config.planTokenLimits, db: pool, model: config.model, rootDomain: config.rootDomain, events }
   : undefined;
 if (!chat) console.error('WARNING: AUTH_INTERNAL_URL is not set, so /api/chat is off');
 else if (config.owner === 'owner') console.error('WARNING: AI_OWNER_ID is not set, so no one may use /api/chat');

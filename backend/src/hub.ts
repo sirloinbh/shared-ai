@@ -55,13 +55,15 @@ export function parseToolList(app: string, body: unknown): AppTool[] {
       throw new Error(`${tool.name}: inputSchema is not an object`);
     }
     if (typeof tool.scope !== 'string' || !scopeOf(app).test(tool.scope)) throw new Error(`${tool.name}: scope is not ${app}:read or ${app}:write`);
-    const annotations = tool.annotations ?? { readOnlyHint: false, destructiveHint: false };
+    // The scope decides, not what the app claims (#34): a `:write` tool is never read-only, so the AI shell always asks
+    // before it runs and an MCP client sees it annotated as destructive; a `:read` tool changes nothing.
+    const write = tool.scope.endsWith(':write');
     return {
       name: tool.name,
       description: tool.description,
       inputSchema: tool.inputSchema,
       scope: tool.scope,
-      annotations: { readOnlyHint: annotations.readOnlyHint === true, destructiveHint: annotations.destructiveHint === true },
+      annotations: { readOnlyHint: !write, destructiveHint: write },
     };
   });
 }

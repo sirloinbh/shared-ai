@@ -68,7 +68,7 @@ const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use
 
 type Setup = { base: string; app: Awaited<ReturnType<typeof startFakeApp>>; requests: Anthropic.MessageCreateParamsNonStreaming[]; db: ReturnType<typeof fakeDb>; close: () => Promise<void> };
 
-async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number } = {}): Promise<Setup> {
+async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -96,6 +96,8 @@ async function setup(options: { answers?: Anthropic.Message[]; session?: Session
     openToUsers: options.openToUsers,
     userTurnsPerMinute: options.turnsPerMinute,
     userMonthlyTokenLimit: options.userLimit,
+    planTokenLimits: options.planTokenLimits,
+    events: options.events,
     db: db.db,
     model: 'claude-opus-5-5',
     rootDomain: 'daysofme.com',
@@ -355,7 +357,7 @@ test('the session check keeps only the shared cookies, caches a good answer, and
   assert.deepEqual(await check('other=1'), { status: 'none' });
   assert.equal(calls, 0);
   const cookie = 'tracker=x; __Secure-sirloinbh.session_token=abc; sirloinbh.session_data=def';
-  assert.deepEqual(await check(cookie), { status: 'ok', user: { id: OWNER, email: 'o@example.com' } });
+  assert.deepEqual(await check(cookie), { status: 'ok', user: { id: OWNER, email: 'o@example.com', plan: null } });
   assert.equal(sentCookie, '__Secure-sirloinbh.session_token=abc; sirloinbh.session_data=def');
   await check(cookie);
   assert.equal(calls, 1, 'cached');
@@ -480,5 +482,57 @@ test('a user who starts too many turns in a minute gets 429; the owner is exempt
     for (let i = 0; i < 3; i += 1) assert.equal((await post(owner, '/api/chat', BODY)).status, 200);
   } finally {
     await owner.close();
+  }
+});
+
+test('a change that is refused or not answered is sent as a security event, and an allowed one is not (#34)', async () => {
+  const hits: string[][] = [];
+  const events = { hit: (...args: string[]) => void hits.push(args), flush: async () => undefined, close: async () => undefined };
+  const refused = await setup({ events, answers: [claudeMessage([toolUse('t1', 'workout_memo__add_workout', { date: '2026-11-18' })], 'tool_use'), claudeMessage([text('Okay.')])] });
+  try {
+    const first = await readUntil(await post(refused, '/api/chat', BODY), (e) => e.type === 'tool_call');
+    await post(refused, '/api/chat/confirm', { conversationId: '11111111-1111-4111-8111-111111111111', callId: 't1', approve: false });
+    for (;;) if ((await first.reader.read()).done) break;
+    assert.deepEqual(hits, [['tool_call.refused', 'write_not_confirmed', 'workout_memo__add_workout']]);
+    assert.equal(refused.app.state.calls.length, 0);
+  } finally {
+    await refused.close();
+  }
+  hits.length = 0;
+  const timedOut = await setup({ events, confirmMs: 20, answers: [claudeMessage([toolUse('t1', 'workout_memo__add_workout', { date: '2026-11-18' })], 'tool_use'), claudeMessage([text('Okay.')])] });
+  try {
+    await (await post(timedOut, '/api/chat', BODY)).text();
+    assert.equal(hits.length, 1, 'no answer counts as refused');
+    assert.equal(timedOut.app.state.calls.length, 0);
+  } finally {
+    await timedOut.close();
+  }
+});
+
+test('the monthly token cap follows the plan in the session, and a plan not listed gets the default (#34)', async () => {
+  const withPlan = (id: string, plan: string): SessionCheck => async () => ({ status: 'ok', user: { id, email: null, plan } });
+  const planTokenLimits = { free: 100, plus: 10_000 };
+  const free = await setup({ openToUsers: true, userLimit: 5000, planTokenLimits, userTokens: { 'user-2': 500 }, session: withPlan('user-2', 'free'), answers: [claudeMessage([text('never sent')])] });
+  try {
+    const events = parse(await (await post(free, '/api/chat', BODY)).text());
+    assert.deepEqual(events.map((e) => e.type), ['start', 'limit']);
+    assert.equal(events[1]!.scope, 'user');
+    assert.equal(free.requests.length, 0);
+    const usage = (await (await fetch(`${free.base}/api/chat/usage`, { headers: { origin: ORIGIN, cookie: 'sirloinbh.session_token=abc' } })).json()) as { tokenLimit: number };
+    assert.equal(usage.tokenLimit, 100);
+  } finally {
+    await free.close();
+  }
+  const plus = await setup({ openToUsers: true, userLimit: 5000, planTokenLimits, userTokens: { 'user-2': 500 }, session: withPlan('user-2', 'plus'), answers: [claudeMessage([text('Hi.')])] });
+  try {
+    assert.equal(parse(await (await post(plus, '/api/chat', BODY)).text()).at(-1)?.type, 'done');
+  } finally {
+    await plus.close();
+  }
+  const other = await setup({ openToUsers: true, userLimit: 400, planTokenLimits, userTokens: { 'user-2': 500 }, session: withPlan('user-2', 'unlisted'), answers: [claudeMessage([text('never sent')])] });
+  try {
+    assert.equal(parse(await (await post(other, '/api/chat', BODY)).text())[1]!.type, 'limit', 'the default applies');
+  } finally {
+    await other.close();
   }
 });

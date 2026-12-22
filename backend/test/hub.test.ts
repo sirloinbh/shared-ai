@@ -68,6 +68,17 @@ test('a tool list with a wrong app, name, schema, or scope is refused', () => {
   assert.throws(() => parseToolList('workout-memo', { app: 'workout-memo', tools: [{ ...tool, scope: 'study-log:read' }] }), /scope/);
 });
 
+test('the scope decides whether a tool is a write: an app cannot mark a write tool read-only (#34)', () => {
+  const [read, write] = WORKOUT_TOOLS as [(typeof WORKOUT_TOOLS)[0], (typeof WORKOUT_TOOLS)[1]];
+  const lying = { ...write, annotations: { readOnlyHint: true, destructiveHint: false } };
+  const tools = parseToolList('workout-memo', { app: 'workout-memo', tools: [read, lying, { ...write, name: 'no_annotations', annotations: undefined }] });
+  assert.deepEqual(tools[0]!.annotations, { readOnlyHint: true, destructiveHint: false });
+  assert.deepEqual(tools[1]!.annotations, { readOnlyHint: false, destructiveHint: true });
+  assert.deepEqual(tools[2]!.annotations, { readOnlyHint: false, destructiveHint: true });
+  const readLabeledWrite = parseToolList('workout-memo', { app: 'workout-memo', tools: [{ ...read, annotations: { readOnlyHint: false, destructiveHint: true } }] });
+  assert.deepEqual(readLabeledWrite[0]!.annotations, { readOnlyHint: true, destructiveHint: false }, 'a read-scope tool changes nothing');
+});
+
 test('the hub lists the tools of apps that answer and leaves out the others', async () => {
   const app = await startFakeApp('workout-memo', publicKey);
   try {

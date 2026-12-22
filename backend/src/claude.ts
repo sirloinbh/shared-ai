@@ -14,7 +14,14 @@ export type MessagesClient = {
 };
 
 /** Where a request comes from, for the usage row. */
-export type RequestContext = { conversationId?: string | null; app?: string | null; page?: string | null; userId?: string | null };
+export type RequestContext = {
+  conversationId?: string | null;
+  app?: string | null;
+  page?: string | null;
+  userId?: string | null;
+  /** This user's monthly token cap, for example from their plan (#34). Unset: the caller's default. */
+  userTokenLimit?: number | undefined;
+};
 
 export class BudgetExceededError extends Error {
   readonly used: number;
@@ -68,7 +75,7 @@ export class ClaudeCaller {
    * else this month's tokens. It is a soft cap: the request that crosses it still finishes, and requests running at the
    * same time are each checked on their own.
    */
-  async checkBudget(userId?: string | null): Promise<void> {
+  async checkBudget(userId?: string | null, userTokenLimit?: number): Promise<void> {
     const now = this.options.now();
     const { credit } = this.options;
     if (credit) {
@@ -78,7 +85,7 @@ export class ClaudeCaller {
       const used = await monthTokens(this.options.db, now);
       if (used >= this.options.monthlyTokenLimit) throw new BudgetExceededError(used, this.options.monthlyTokenLimit);
     }
-    const { userMonthlyTokenLimit } = this.options;
+    const userMonthlyTokenLimit = userTokenLimit ?? this.options.userMonthlyTokenLimit;
     if (!userId || userMonthlyTokenLimit === undefined || this.options.unlimitedUserIds.includes(userId)) return;
     const own = await userMonthTokens(this.options.db, userId, now);
     if (own >= userMonthlyTokenLimit) throw new BudgetExceededError(own, userMonthlyTokenLimit, 'user');
@@ -86,7 +93,7 @@ export class ClaudeCaller {
 
   /** One Claude request: budget check, the call, and its usage row. */
   async create(params: Anthropic.MessageCreateParamsNonStreaming, context: RequestContext = {}): Promise<Anthropic.Message> {
-    await this.checkBudget(context.userId);
+    await this.checkBudget(context.userId, context.userTokenLimit);
     const started = Date.now();
     const base = { conversationId: context.conversationId ?? null, userId: context.userId ?? null, app: context.app ?? null, page: context.page ?? null };
     let message: Anthropic.Message;
