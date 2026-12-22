@@ -11,6 +11,7 @@ import type { Db } from './db.js';
 import type { SessionCheck } from './session.js';
 import type { HubTool, ToolHub } from './hub.js';
 import { runToolLoop, type ToolSource } from './loop.js';
+import { type CreditCycle, currentPlan } from './pace.js';
 
 export type WeeklyReview = { weekStart: string; weekEnd: string; body: string; createdAt: string };
 
@@ -33,11 +34,11 @@ export function reviewWeek(now: Date): { weekStart: string; weekEnd: string } | 
   return { weekStart: shift(date, -6), weekEnd: date };
 }
 
-export function reviewPrompt(week: { weekStart: string; weekEnd: string }): string {
+export function reviewPrompt(week: { weekStart: string; weekEnd: string }, words = 200): string {
   return [
     "You write the owner's weekly review across their personal apps (workouts, meals and sleep, spending, study, routines, goals and more).",
     `The week is ${week.weekStart} to ${week.weekEnd} (Monday to Sunday, the owner's time zone Asia/Seoul). Read each app that fits with its read tools for exactly these dates; call several tools, and skip an app that has nothing.`,
-    'Then write the review in English, at most 200 words: one or two lines per area that had data, then two or three concrete suggestions for next week that follow from the data. Use only what the tools returned; say so when an area had no records. Plain text, no tables.',
+    `Then write the review in English, at most ${words} words: one or two lines per area that had data, then two or three concrete suggestions for next week that follow from the data. Use only what the tools returned; say so when an area had no records. Plain text, no tables.`,
   ].join('\n');
 }
 
@@ -61,9 +62,17 @@ export async function latestReview(db: Db): Promise<WeeklyReview | undefined> {
   return row && { weekStart: row.week_start, weekEnd: row.week_end, body: row.body, createdAt: new Date(row.created_at).toISOString() };
 }
 
-export type ReviewDeps = { db: Db; caller: ClaudeCaller | undefined; hub: ToolHub; model: string; log?: (line: string) => void };
+export type ReviewDeps = {
+  db: Db;
+  caller: ClaudeCaller | undefined;
+  hub: ToolHub;
+  model: string;
+  /** The credit cycle (project-standards ADR-0036): its pace chooses the model and the length. Unset: CLAUDE_MODEL, 300 words. */
+  credit?: CreditCycle | undefined;
+  log?: (line: string) => void;
+};
 
-export type ReviewResult = 'created' | 'exists' | 'too-early' | 'no-claude' | 'no-tools' | 'empty' | 'budget' | 'failed';
+export type ReviewResult = 'created' | 'exists' | 'too-early' | 'no-claude' | 'no-tools' | 'empty' | 'paused' | 'budget' | 'failed';
 
 /** Creates this week's review when its time has come and none is stored. Never throws. */
 export async function runWeeklyReview(deps: ReviewDeps, now = new Date()): Promise<ReviewResult> {
@@ -76,13 +85,15 @@ export async function runWeeklyReview(deps: ReviewDeps, now = new Date()): Promi
     if (rows.length > 0) return 'exists';
     const hub = readOnlyView(deps.hub);
     if (hub.list().length === 0) return 'no-tools';
+    const plan = await currentPlan(deps.db, deps.credit, deps.model, 'week', now);
+    if (!plan) return 'paused';
     const { message } = await runToolLoop({
       caller: deps.caller,
       hub,
-      request: { model: deps.model, max_tokens: 2048, system: reviewPrompt(week), messages: [{ role: 'user', content: `Write the review for ${week.weekStart} to ${week.weekEnd}.` }] },
+      request: { model: plan.model, max_tokens: Math.max(2048, plan.words * 4), system: reviewPrompt(week, plan.words), messages: [{ role: 'user', content: `Write the review for ${week.weekStart} to ${week.weekEnd}.` }] },
       context: { app: null, page: 'weekly-review', client: 'weekly-review' },
       approve: () => Promise.resolve(false),
-      maxRequests: 12,
+      maxRequests: plan.maxRequests,
     });
     const body = textOf(message as Anthropic.Message).trim();
     if (!body) return 'empty';
