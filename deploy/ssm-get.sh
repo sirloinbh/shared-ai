@@ -3,9 +3,12 @@
 # Prints the value of one SecureString parameter from AWS SSM Parameter Store (ADR-0010, ADR-0014).
 #   ssm-get.sh <parameter name>     e.g. ssm-get.sh /sirloinbh/shared/anthropic-api-key
 # Signs the request with curl's built-in SigV4, so the server needs no AWS CLI. The key pair
-# (SECRETS_AWS_*) comes from the shared server file /opt/project-standards/.env, or the app .env
-# as a fallback, and goes to curl on standard input, never as an argument. The value goes to
-# standard output only, for the caller to capture.
+# (SECRETS_AWS_*) is this app's own key from /opt/<app>/.env (one IAM user per app, scoped to its own
+# SSM path, sirloinbh/shared-security#25 and #39). While an app has no key of its own yet, the shared
+# server file /opt/project-standards/.env is the fallback, so a deploy keeps working before the owner
+# has put the per-app key on the server. Both halves of the pair are always taken from the same file.
+# The pair goes to curl on standard input, never as an argument. The value goes to standard output only,
+# for the caller to capture.
 # Exit 3: no key pair in either file. Any other failure exits non-zero without printing the value.
 set -euo pipefail
 cd /opt/shared-ai
@@ -15,20 +18,26 @@ if [[ ! "$name" =~ ^/[A-Za-z0-9/_.-]+$ ]]; then
   exit 2
 fi
 shared_env=${STANDARDS_ENV_FILE:-/opt/project-standards/.env}
-env_value() {
-  local v=""
-  if [ -r "$shared_env" ]; then v=$(sed -n "s/^$1=//p" "$shared_env" | tail -n 1 | tr -d "\"'\r"); fi
-  if [ -z "$v" ] && [ -r .env ]; then v=$(sed -n "s/^$1=//p" .env | tail -n 1 | tr -d "\"'\r"); fi
-  printf '%s' "$v"
+file_value() {
+  [ -r "$1" ] || return 0
+  sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d "\"'\r"
 }
-region=$(env_value SECRETS_AWS_REGION)
-region=${region:-ap-northeast-2}
-id=$(env_value SECRETS_AWS_ACCESS_KEY_ID)
-secret=$(env_value SECRETS_AWS_SECRET_ACCESS_KEY)
-if [ -z "$id" ] || [ -z "$secret" ]; then
-  echo "SECRETS_AWS_ACCESS_KEY_ID or SECRETS_AWS_SECRET_ACCESS_KEY is missing in $shared_env and .env" >&2
+# The first file that holds a complete key pair: the app's own, then the shared one.
+key_file=""
+for f in .env "$shared_env"; do
+  if [ -n "$(file_value "$f" SECRETS_AWS_ACCESS_KEY_ID)" ] && [ -n "$(file_value "$f" SECRETS_AWS_SECRET_ACCESS_KEY)" ]; then
+    key_file=$f
+    break
+  fi
+done
+if [ -z "$key_file" ]; then
+  echo "SECRETS_AWS_ACCESS_KEY_ID or SECRETS_AWS_SECRET_ACCESS_KEY is missing in $PWD/.env and $shared_env" >&2
   exit 3
 fi
+region=$(file_value "$key_file" SECRETS_AWS_REGION)
+region=${region:-ap-northeast-2}
+id=$(file_value "$key_file" SECRETS_AWS_ACCESS_KEY_ID)
+secret=$(file_value "$key_file" SECRETS_AWS_SECRET_ACCESS_KEY)
 response=$(printf 'user = "%s:%s"\n' "$id" "$secret" |
   curl -fsS -K - --aws-sigv4 "aws:amz:$region:ssm" \
     -H 'Content-Type: application/x-amz-json-1.1' \

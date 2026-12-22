@@ -1,16 +1,32 @@
 # Managed file. Edit it in sirloinbh/project-standards templates/service/.github/
-# Dependabot is used for security updates only. It does not open version-bump PRs (open-pull-requests-limit: 0).
+# Dependabot opens version updates and security updates (ADR-0037, #37).
+# - Version updates: weekly, only for releases at least 14 days old (`cooldown`, the supply-chain rule of docs/dependency-policy.md).
+#   Our own @sirloinbh/* packages are checked by provenance instead (ADR-0004), so they skip the cooldown.
+# - Packages whose version the central repo owns (versions.json) are ignored here: they change only through the sync PR.
+# - Patch and minor updates arrive as one grouped PR that merges itself after CI (dependabot-auto-merge.yml, #38); majors arrive as a
+#   separate group and wait for a review.
+# - Docker images are not listed: the Dockerfiles are managed files and their image versions come from versions.json (ADR-0037).
+# A shared service has one lockfile, backend/package.json with backend/package-lock.json; its dependencies are its own (no central versions).
 # Turn on security updates in the repo settings (Settings → Code security → Dependabot security updates).
-# A shared service has one lockfile, backend/package-lock.json.
-# Security updates are opened as only two PRs: a minor/patch group and a major group (#267). Majors need code review, so they are kept separate.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /backend
     schedule:
       interval: weekly
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 14
+      exclude: ['@sirloinbh/*']
     groups:
+      version-minor-patch:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+      version-major:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [major]
       security-minor-patch:
         applies-to: security-updates
         patterns: ['*']
@@ -23,4 +39,20 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 14
+    ignore:
+      - dependency-name: 'actions/checkout'
+      - dependency-name: 'actions/setup-node'
+      - dependency-name: 'actions/upload-artifact'
+      - dependency-name: 'dependabot/fetch-metadata'
+      - dependency-name: 'hashicorp/setup-terraform'
+      - dependency-name: 'sirloinbh/*'
+    groups:
+      actions-minor-patch:
+        patterns: ['*']
+        update-types: [minor, patch]
+      actions-major:
+        patterns: ['*']
+        update-types: [major]
