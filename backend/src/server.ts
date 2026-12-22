@@ -21,7 +21,7 @@ await hub.start(config.refreshMs);
 
 // The AI shell needs the sign-in service to know who asks; without AUTH_INTERNAL_URL /api/chat is not served.
 const caller = config.anthropicApiKey
-  ? new ClaudeCaller({ client: new Anthropic({ apiKey: config.anthropicApiKey }), db: pool, monthlyTokenLimit: config.monthlyTokenLimit, userMonthlyTokenLimit: config.userMonthlyTokenLimit, unlimitedUserIds: [config.owner] })
+  ? new ClaudeCaller({ client: new Anthropic({ apiKey: config.anthropicApiKey }), db: pool, monthlyTokenLimit: config.monthlyTokenLimit, credit: config.credit, userMonthlyTokenLimit: config.userMonthlyTokenLimit, unlimitedUserIds: [config.owner] })
   : undefined;
 const chat = config.authUrl
   ? { session: createSessionCheck({ authUrl: config.authUrl }), store: new ChatStore(pool), caller, hub, owner: config.owner, openToUsers: config.openToUsers, userMonthlyTokenLimit: config.userMonthlyTokenLimit, db: pool, model: config.model, rootDomain: config.rootDomain, events }
@@ -37,5 +37,5 @@ if (caller) startWeeklyReviewScheduler({ db: pool, caller, hub, model: config.mo
 
 // App backends call /api/service with a bearer token; only the token hashes are configured (#53).
 const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model, events, latestReview: () => latestReview(pool) } : undefined;
-const app = createApp({ ping: async () => void (await pool.query('select 1')), apps: () => hub.apps(), chat, capture, review, today, service, internalUsage: config.usageToken ? { db: pool, token: config.usageToken } : undefined });
+const app = createApp({ ping: async () => void (await pool.query('select 1')), apps: () => hub.apps(), chat, capture, review, today, service, internalUsage: config.usageToken ? { db: pool, token: config.usageToken, credit: config.credit } : undefined });
 app.listen(config.port, () => console.log(`ai http://localhost:${config.port} (tools from: ${hub.apps().join(', ') || 'no app yet'})`));

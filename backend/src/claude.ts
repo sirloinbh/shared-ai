@@ -5,6 +5,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 import type { Db } from './db.js';
+import { type CreditCycle, cycleBounds, spentSince } from './pace.js';
 import { monthTokens, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
 
 /** The one SDK method this service uses, so a fake can stand in for the client in tests. */
@@ -40,8 +41,13 @@ export function errorCode(err: unknown): string {
 export type ClaudeCallerOptions = {
   client: MessagesClient;
   db: Db;
-  /** AI_MONTHLY_TOKEN_LIMIT */
+  /** AI_MONTHLY_TOKEN_LIMIT: used when no credit cycle is set. */
   monthlyTokenLimit: number;
+  /**
+   * CLAUDE_CREDIT_BUDGET_USD and CLAUDE_CREDIT_CYCLE_DAY (ADR-0036). Set: the shared budget is the estimated dollars of
+   * this credit cycle instead of the tokens of this calendar month.
+   */
+  credit?: CreditCycle | undefined;
   /** AI_USER_MONTHLY_TOKEN_LIMIT: tokens one user may use per month. Unset: no per-user limit. */
   userMonthlyTokenLimit?: number | undefined;
   /** Users the per-user limit does not apply to (the owner); the shared budget still does. */
@@ -51,20 +57,27 @@ export type ClaudeCallerOptions = {
 };
 
 export class ClaudeCaller {
-  private readonly options: Required<Omit<ClaudeCallerOptions, 'userMonthlyTokenLimit'>> & Pick<ClaudeCallerOptions, 'userMonthlyTokenLimit'>;
+  private readonly options: Required<Omit<ClaudeCallerOptions, 'userMonthlyTokenLimit' | 'credit'>> & Pick<ClaudeCallerOptions, 'userMonthlyTokenLimit' | 'credit'>;
 
   constructor(options: ClaudeCallerOptions) {
-    this.options = { now: () => new Date(), log: (line) => console.error(line), userMonthlyTokenLimit: undefined, unlimitedUserIds: [], ...options };
+    this.options = { now: () => new Date(), log: (line) => console.error(line), userMonthlyTokenLimit: undefined, credit: undefined, unlimitedUserIds: [], ...options };
   }
 
   /**
-   * Throws BudgetExceededError when this month's tokens reached the limit. It is a soft cap below the Console limit:
-   * the request that crosses it still finishes, and requests running at the same time are each checked on their own.
+   * Throws BudgetExceededError when the shared budget is used up: the dollars of this credit cycle when a credit is set,
+   * else this month's tokens. It is a soft cap: the request that crosses it still finishes, and requests running at the
+   * same time are each checked on their own.
    */
   async checkBudget(userId?: string | null): Promise<void> {
     const now = this.options.now();
-    const used = await monthTokens(this.options.db, now);
-    if (used >= this.options.monthlyTokenLimit) throw new BudgetExceededError(used, this.options.monthlyTokenLimit);
+    const { credit } = this.options;
+    if (credit) {
+      const spent = await spentSince(this.options.db, cycleBounds(now, credit.cycleDay).start);
+      if (spent >= credit.budgetUsd) throw new BudgetExceededError(spent, credit.budgetUsd);
+    } else {
+      const used = await monthTokens(this.options.db, now);
+      if (used >= this.options.monthlyTokenLimit) throw new BudgetExceededError(used, this.options.monthlyTokenLimit);
+    }
     const { userMonthlyTokenLimit } = this.options;
     if (!userId || userMonthlyTokenLimit === undefined || this.options.unlimitedUserIds.includes(userId)) return;
     const own = await userMonthTokens(this.options.db, userId, now);

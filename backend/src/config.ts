@@ -1,4 +1,5 @@
 import { type AppTarget, toolApps } from './apps.js';
+import type { CreditCycle } from './pace.js';
 import { parseServiceCallers, type ServiceCaller } from './service-auth.js';
 
 const required = (env: NodeJS.ProcessEnv, key: string): string => {
@@ -25,6 +26,17 @@ const usageToken = (env: NodeJS.ProcessEnv): string | undefined => {
   return value;
 };
 
+/** CLAUDE_CREDIT_BUDGET_USD (dollars, may have cents) and CLAUDE_CREDIT_CYCLE_DAY (1 to 31, default 1). No budget: no credit cycle. */
+const creditCycle = (env: NodeJS.ProcessEnv): CreditCycle | undefined => {
+  const raw = env.CLAUDE_CREDIT_BUDGET_USD?.trim();
+  if (!raw) return undefined;
+  const budgetUsd = Number(raw);
+  if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(budgetUsd > 0)) throw new Error('CLAUDE_CREDIT_BUDGET_USD must be a positive number of dollars, for example 200');
+  const cycleDay = positiveInt(env, 'CLAUDE_CREDIT_CYCLE_DAY', 1);
+  if (cycleDay > 31) throw new Error('CLAUDE_CREDIT_CYCLE_DAY must be a day of the month from 1 to 31');
+  return { budgetUsd, cycleDay };
+};
+
 export type HubConfig = {
   apps: AppTarget[];
   signingKey: string;
@@ -46,6 +58,8 @@ export type ServerConfig = HubConfig & {
   databaseUrl: string;
   port: number;
   monthlyTokenLimit: number;
+  /** The monthly Claude credit and its renewal day (ADR-0036). Unset: the token limit is the shared budget. */
+  credit: CreditCycle | undefined;
   /** Tokens one user may use per month (AI_USER_MONTHLY_TOKEN_LIMIT); the owner is exempt. */
   userMonthlyTokenLimit: number;
   /** Every signed-in user may use the AI shell (AI_OPEN_TO_USERS=true). Default: only the owner. */
@@ -72,6 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databaseUrl: required(env, 'DATABASE_URL'),
     port: positiveInt(env, 'PORT', 3111),
     monthlyTokenLimit: positiveInt(env, 'AI_MONTHLY_TOKEN_LIMIT'),
+    credit: creditCycle(env),
     userMonthlyTokenLimit: positiveInt(env, 'AI_USER_MONTHLY_TOKEN_LIMIT', 200_000),
     openToUsers: env.AI_OPEN_TO_USERS?.trim().toLowerCase() === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || undefined,
