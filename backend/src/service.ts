@@ -2,6 +2,7 @@
 //   POST /api/service/chat          one conversation turn as a server-sent event stream (events as in chat.ts)
 //   POST /api/service/tools/:tool   one tool call: { input } -> { result }; :tool is the hub name, e.g. cert_manager__list_earned_certifications
 //   POST /api/service/weekly-review the latest weekly review: -> { review } (null when none yet)
+//   POST /api/service/review     { period: 'day' | 'week' | 'month' } the latest review of that period: -> { review } (null when none yet)
 // Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server only: no cookie, no CORS, and a request with
 // an Origin header (a browser) is refused. Only read-only tools are reachable, except the write tools an entry of
 // AI_SERVICE_TOKENS names for its caller: Claude is only ever offered read tools, and a direct call to any other tool
@@ -20,6 +21,7 @@ import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { runToolLoop, type ToolSource } from './loop.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
+import type { PeriodReview, StoredPeriod } from './period-review.js';
 import type { WeeklyReview } from './weekly-review.js';
 
 export type ServiceDeps = {
@@ -32,6 +34,8 @@ export type ServiceDeps = {
   model: string;
   /** The latest weekly review (weekly-review.ts); left out, /service/weekly-review answers 404. */
   latestReview?: () => Promise<WeeklyReview | undefined>;
+  /** The latest daily or monthly review (period-review.ts); left out, /service/review answers 404 for those periods. */
+  latestPeriodReview?: (period: StoredPeriod) => Promise<PeriodReview | undefined>;
   keepAliveMs?: number;
   /** Requests per minute per client address, token or not (default 120). */
   requestsPerMinute?: number;
@@ -146,6 +150,23 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       console.error('service: weekly review read failed');
       note(caller.name, 'weekly-review', 500);
       return void res.status(500).json({ error: 'The weekly review could not be read' });
+    }
+  });
+
+  router.post('/service/review', async (req: Request, res: Response) => {
+    const caller = res.locals.caller as ServiceCaller;
+    const period = (req.body as { period?: unknown } | undefined)?.period;
+    if (period !== 'day' && period !== 'week' && period !== 'month') return void (note(caller.name, 'review', 400), res.status(400).json({ error: 'period must be day, week or month' }));
+    const read = period === 'week' ? deps.latestReview : deps.latestPeriodReview && (() => deps.latestPeriodReview!(period));
+    if (!read) return void (note(caller.name, 'review', 404), res.status(404).json({ error: 'The review is not available' }));
+    try {
+      const review = (await read()) ?? null;
+      note(caller.name, 'review', 200);
+      return void res.json({ review });
+    } catch {
+      console.error('service: review read failed');
+      note(caller.name, 'review', 500);
+      return void res.status(500).json({ error: 'The review could not be read' });
     }
   });
 

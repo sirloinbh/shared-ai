@@ -9,6 +9,7 @@ import { ToolHub } from './hub.js';
 import { securityEventsFor } from './security-events.js';
 import { createSessionCheck } from './session.js';
 import { createSigner } from './signing.js';
+import { latestPeriodReview, startPeriodReviewScheduler, type StoredPeriod } from './period-review.js';
 import { latestReview, startWeeklyReviewScheduler } from './weekly-review.js';
 
 const config = loadConfig();
@@ -33,9 +34,11 @@ const capture = chat ? { session: chat.session, caller, hub, owner: config.owner
 const today = chat ? { session: chat.session, hub, owner: config.owner } : undefined;
 const review = chat ? { session: chat.session, db: pool, owner: config.owner } : undefined;
 // The weekly review (#1316) needs a Claude key; the check is cheap when it is not Sunday evening.
-if (caller) startWeeklyReviewScheduler({ db: pool, caller, hub, model: config.model });
+if (caller) startWeeklyReviewScheduler({ db: pool, caller, hub, model: config.model, credit: config.credit });
+// The daily and monthly reviews (#91) follow the same pace.
+if (caller) startPeriodReviewScheduler({ db: pool, caller, hub, model: config.model, credit: config.credit });
 
 // App backends call /api/service with a bearer token; only the token hashes are configured (#53).
-const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model, events, latestReview: () => latestReview(pool) } : undefined;
+const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, model: config.model, events, latestReview: () => latestReview(pool), latestPeriodReview: (period: StoredPeriod) => latestPeriodReview(pool, period) } : undefined;
 const app = createApp({ ping: async () => void (await pool.query('select 1')), apps: () => hub.apps(), chat, capture, review, today, service, internalUsage: config.usageToken ? { db: pool, token: config.usageToken, credit: config.credit } : undefined });
 app.listen(config.port, () => console.log(`ai http://localhost:${config.port} (tools from: ${hub.apps().join(', ') || 'no app yet'})`));

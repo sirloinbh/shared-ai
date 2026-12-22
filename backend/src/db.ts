@@ -62,6 +62,21 @@ export const MIGRATIONS: readonly { id: string; sql: string }[] = [
       create index ai_usage_user_month on ai_usage (user_id, created_at);
     `,
   },
+  {
+    // #91: one stored review per day and per month (Seoul dates), next to weekly_reviews.
+    id: '005_period_reviews',
+    sql: `
+      create table period_reviews (
+        period text not null check (period in ('day', 'month')),
+        period_start date not null,
+        period_end date not null,
+        body text not null,
+        model text not null,
+        created_at timestamptz not null default now(),
+        primary key (period, period_start)
+      );
+    `,
+  },
 ];
 
 type Client = Db & { release: () => void };
