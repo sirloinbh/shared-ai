@@ -14,6 +14,7 @@ import { ToolHub } from '../src/hub.js';
 import { authenticateService, parseServiceCallers } from '../src/service-auth.js';
 import type { SecurityEventSink } from '../src/security-events.js';
 import { createSigner } from '../src/signing.js';
+import type { Insight } from '../src/insights.js';
 import type { PeriodReview } from '../src/period-review.js';
 import type { WeeklyReview } from '../src/weekly-review.js';
 import { startFakeApp } from './fake-app.js';
@@ -48,7 +49,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; events?: SecurityEventSink } = {}) {
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -82,6 +83,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
       requestsPerMinute: options.requestsPerMinute,
       latestReview: options.latestReview,
       latestPeriodReview: options.latestPeriodReview,
+      insightsSince: options.insightsSince,
       events: options.events,
       newId: () => '11111111-1111-4111-8111-111111111111',
       log: (line) => logs.push(line),
@@ -332,6 +334,26 @@ test('POST /api/service/review answers the latest review of a period and checks 
   const none = await setup();
   try {
     assert.equal((await none.post('/api/service/review', { period: 'day' })).status, 404);
+  } finally {
+    await none.close();
+  }
+});
+
+test('POST /api/service/insights answers the insights after a time and checks it', async () => {
+  const insight: Insight = { job: 'workout-memo-weekly', app: 'workout-memo', period: 'week', start: '2026-12-21', end: '2026-12-27', title: 'Training review', body: 'Good.', model: 'claude-opus-5-5', createdAt: '2026-12-27T11:31:00.000Z' };
+  const asked: Date[] = [];
+  const s = await setup({ insightsSince: async (since) => (asked.push(since), [insight]) });
+  try {
+    assert.deepEqual(await (await s.post('/api/service/insights', { since: '2026-12-27T00:00:00.000Z' })).json(), { insights: [insight] });
+    assert.deepEqual(asked, [new Date('2026-12-27T00:00:00.000Z')]);
+    assert.equal((await s.post('/api/service/insights', { since: 'yesterday' })).status, 400);
+    assert.equal((await s.post('/api/service/insights', {})).status, 400);
+  } finally {
+    await s.close();
+  }
+  const none = await setup();
+  try {
+    assert.equal((await none.post('/api/service/insights', { since: '2026-12-27T00:00:00Z' })).status, 404);
   } finally {
     await none.close();
   }

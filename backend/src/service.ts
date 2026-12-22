@@ -3,6 +3,7 @@
 //   POST /api/service/tools/:tool   one tool call: { input } -> { result }; :tool is the hub name, e.g. cert_manager__list_earned_certifications
 //   POST /api/service/weekly-review the latest weekly review: -> { review } (null when none yet)
 //   POST /api/service/review     { period: 'day' | 'week' | 'month' } the latest review of that period: -> { review } (null when none yet)
+//   POST /api/service/insights   { since: ISO time } insights created after it, oldest first, at most 100: -> { insights }
 // Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server only: no cookie, no CORS, and a request with
 // an Origin header (a browser) is refused. Only read-only tools are reachable, except the write tools an entry of
 // AI_SERVICE_TOKENS names for its caller: Claude is only ever offered read tools, and a direct call to any other tool
@@ -21,6 +22,7 @@ import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { runToolLoop, type ToolSource } from './loop.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
+import type { Insight } from './insights.js';
 import type { PeriodReview, StoredPeriod } from './period-review.js';
 import type { WeeklyReview } from './weekly-review.js';
 
@@ -36,6 +38,8 @@ export type ServiceDeps = {
   latestReview?: () => Promise<WeeklyReview | undefined>;
   /** The latest daily or monthly review (period-review.ts); left out, /service/review answers 404 for those periods. */
   latestPeriodReview?: (period: StoredPeriod) => Promise<PeriodReview | undefined>;
+  /** Insights created after a time (insights.ts); left out, /service/insights answers 404. */
+  insightsSince?: (since: Date) => Promise<Insight[]>;
   keepAliveMs?: number;
   /** Requests per minute per client address, token or not (default 120). */
   requestsPerMinute?: number;
@@ -167,6 +171,23 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       console.error('service: review read failed');
       note(caller.name, 'review', 500);
       return void res.status(500).json({ error: 'The review could not be read' });
+    }
+  });
+
+  router.post('/service/insights', async (req: Request, res: Response) => {
+    const caller = res.locals.caller as ServiceCaller;
+    if (!deps.insightsSince) return void (note(caller.name, 'insights', 404), res.status(404).json({ error: 'Insights are not available' }));
+    const raw = (req.body as { since?: unknown } | undefined)?.since;
+    const since = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(raw) ? new Date(raw) : undefined;
+    if (!since || Number.isNaN(since.getTime())) return void (note(caller.name, 'insights', 400), res.status(400).json({ error: 'since must be an ISO time in UTC' }));
+    try {
+      const insights = await deps.insightsSince(since);
+      note(caller.name, 'insights', 200);
+      return void res.json({ insights });
+    } catch {
+      console.error('service: insights read failed');
+      note(caller.name, 'insights', 500);
+      return void res.status(500).json({ error: 'The insights could not be read' });
     }
   });
 
