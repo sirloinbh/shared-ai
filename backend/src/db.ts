@@ -77,6 +77,25 @@ export const MIGRATIONS: readonly { id: string; sql: string }[] = [
       );
     `,
   },
+  {
+    // #92: one stored insight per job and period (Seoul dates); home reads the new ones by creation time.
+    id: '006_insights',
+    sql: `
+      create table insights (
+        job text not null,
+        period_start date not null,
+        period_end date not null,
+        app text not null,
+        period text not null check (period in ('day', 'week', 'month')),
+        title text not null,
+        body text not null,
+        model text not null,
+        created_at timestamptz not null default now(),
+        primary key (job, period_start)
+      );
+      create index insights_created on insights (created_at);
+    `,
+  },
 ];
 
 type Client = Db & { release: () => void };

@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import test from 'node:test';
+
+import type Anthropic from '@anthropic-ai/sdk';
+
+import { ClaudeCaller, type MessagesClient } from '../src/claude.js';
+import { type Db, MIGRATIONS } from '../src/db.js';
+import { ToolHub } from '../src/hub.js';
+import { appView, INSIGHT_JOBS, insightPrompt, insightRange, insightsSince, type InsightJob, runInsight, startInsightScheduler } from '../src/insights.js';
+import { createSigner } from '../src/signing.js';
+import { startFakeApp } from './fake-app.js';
+
+const OWNER = 'user-1';
+// Sunday 2026-12-27 20:30 in Seoul: the day, the week and (any day but the 1st before 09:00) the month are due.
+const SUNDAY_EVENING = new Date('2026-12-27T11:30:00Z');
+const WORKOUT_WEEKLY = INSIGHT_JOBS.find((j) => j.id === 'workout-memo-weekly')!;
+
+function message(content: Anthropic.ContentBlock[], stop: Anthropic.Message['stop_reason'] = 'end_turn'): Anthropic.Message {
+  return {
+    id: 'msg_1',
+    type: 'message',
+    role: 'assistant',
+    model: 'claude-opus-5-5',
+    content,
+    stop_reason: stop,
+    stop_sequence: null,
+    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  } as Anthropic.Message;
+}
+const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
+const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
+
+type Row = { job: string; start: string; end: string; app: string; period: string; title: string; body: string; model: string; created: Date };
+
+function fakeDb(now: () => Date = () => new Date('2026-12-27T11:31:00Z')) {
+  const rows: Row[] = [];
+  const db: Db = {
+    query: async <R>(sql: string, values: unknown[] = []) => {
+      if (/sum\(input_tokens/.test(sql)) return { rows: [{ total: '0' }] as R[] };
+      if (/insert into ai_usage/.test(sql)) return { rows: [] as R[] };
+      if (/select 1 from insights/.test(sql)) return { rows: (rows.some((r) => r.job === values[0] && r.start === values[1]) ? [{}] : []) as R[] };
+      if (/insert into insights/.test(sql)) {
+        const [job, start, end, app, period, title, body, model] = values as string[];
+        if (!rows.some((r) => r.job === job && r.start === start)) rows.push({ job: job!, start: start!, end: end!, app: app!, period: period!, title: title!, body: body!, model: model!, created: now() });
+        return { rows: [] as R[] };
+      }
+      if (/from insights where created_at >/.test(sql)) {
+        const since = values[0] as Date;
+        return {
+          rows: rows
+            .filter((r) => r.created > since)
+            .map((r) => ({ job: r.job, app: r.app, period: r.period, period_start: r.start, period_end: r.end, title: r.title, body: r.body, model: r.model, created_at: r.created })) as R[],
+        };
+      }
+      throw new Error(`unexpected query: ${sql}`);
+    },
+  };
+  return { db, rows };
+}
+
+async function setup(answers: Anthropic.Message[] = []) {
+  const pair = generateKeyPairSync('ed25519');
+  const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
+  const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
+  const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }], signer, owner: OWNER, log: () => {} });
+  await hub.refresh();
+  const store = fakeDb();
+  const queue = [...answers];
+  const requests: Anthropic.MessageCreateParamsNonStreaming[] = [];
+  const client: MessagesClient = {
+    messages: {
+      create: async (params) => {
+        requests.push(structuredClone(params));
+        const next = queue.shift();
+        if (!next) throw new Error('no scripted answer left');
+        return next;
+      },
+    },
+  };
+  const caller = new ClaudeCaller({ client, db: store.db, monthlyTokenLimit: 1000, log: () => {} });
+  return { app, hub, store, requests, deps: { db: store.db, caller, hub, model: 'claude-opus-5-5', log: () => {} }, close: () => app.close() };
+}
+
+test('every job names a registry app, a period and a unique id', () => {
+  const ids = new Set(INSIGHT_JOBS.map((j) => j.id));
+  assert.equal(ids.size, INSIGHT_JOBS.length);
+  for (const job of INSIGHT_JOBS) assert.match(job.id, new RegExp(`^${job.app}-(daily|weekly|monthly)$`));
+});
+
+test('the ranges follow the reviews: yesterday, the week ending Sunday evening, the past month', () => {
+  assert.deepEqual(insightRange('day', SUNDAY_EVENING), { start: '2026-12-26', end: '2026-12-26' });
+  assert.deepEqual(insightRange('week', SUNDAY_EVENING), { start: '2026-12-21', end: '2026-12-27' });
+  assert.deepEqual(insightRange('month', SUNDAY_EVENING), { start: '2026-11-01', end: '2026-11-30' });
+  assert.equal(insightRange('week', new Date('2026-12-28T11:30:00Z')), undefined); // Monday
+  assert.match(insightPrompt(WORKOUT_WEEKLY, { start: '2026-12-21', end: '2026-12-27' }, 150), /workout-memo, for the week \(Monday to Sunday\) 2026-12-21 to 2026-12-27[\s\S]*at most 150 words/);
+});
+
+test('a job sees only its own app read tools, stores one insight, and does not run twice', async () => {
+  const s = await setup([message([toolUse('t1', 'workout_memo__list_workouts', { from: '2026-12-21', to: '2026-12-27' })], 'tool_use'), message([text('Three sessions; add a leg day.')])]);
+  try {
+    assert.deepEqual(appView(s.hub, 'workout-memo').list().map((t) => t.tool), ['list_workouts']);
+    assert.deepEqual(appView(s.hub, 'study-log').list(), []);
+    assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'created');
+    assert.deepEqual((s.requests[0]!.tools as Anthropic.Tool[]).map((t) => t.name), ['workout_memo__list_workouts']);
+    assert.match(String(s.requests[0]!.system), /at most 150 words/); // half of the weekly review on pace
+    assert.equal(s.app.state.calls.find((c) => c.tool === 'list_workouts')?.caller.client, 'insights');
+    assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'exists');
+    assert.equal(s.requests.length, 2);
+    const [insight] = await insightsSince(s.store.db, new Date('2026-12-27T00:00:00Z'));
+    assert.deepEqual(insight, {
+      job: 'workout-memo-weekly',
+      app: 'workout-memo',
+      period: 'week',
+      start: '2026-12-21',
+      end: '2026-12-27',
+      title: 'Training review',
+      body: 'Three sessions; add a leg day.',
+      model: 'claude-opus-5-5',
+      createdAt: '2026-12-27T11:31:00.000Z',
+    });
+    assert.deepEqual(await insightsSince(s.store.db, new Date('2026-12-27T11:31:00Z')), []);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a job of an app without read tools is skipped; before its time, without a key, or with an empty answer nothing is stored', async () => {
+  const s = await setup([message([text(' ')])]);
+  const studyDaily = INSIGHT_JOBS.find((j) => j.id === 'study-log-daily')!;
+  try {
+    assert.equal(await runInsight(s.deps, studyDaily, SUNDAY_EVENING), 'no-tools');
+    assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, new Date('2026-12-26T11:30:00Z')), 'too-early');
+    assert.equal(await runInsight({ ...s.deps, caller: undefined }, WORKOUT_WEEKLY, SUNDAY_EVENING), 'no-claude');
+    assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'empty');
+    assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'failed');
+    assert.equal(s.requests.length, 1 + 1);
+    assert.equal(s.store.rows.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the scheduler runs each due job once and skips the apps without tools', async () => {
+  const jobs: InsightJob[] = [WORKOUT_WEEKLY, { ...WORKOUT_WEEKLY, id: 'workout-memo-daily', period: 'day' }, INSIGHT_JOBS.find((j) => j.id === 'study-log-daily')!];
+  const s = await setup([message([text('Week.')]), message([text('Day.')])]);
+  try {
+    const stop = startInsightScheduler(s.deps, { now: () => SUNDAY_EVENING, jobs, intervalMs: 60_000 });
+    for (let i = 0; i < 50 && s.store.rows.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    stop();
+    assert.deepEqual(s.store.rows.map((r) => r.job).sort(), ['workout-memo-daily', 'workout-memo-weekly']);
+    assert.equal(s.requests.length, 2);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the migration keys insights by job and start date and indexes the creation time', () => {
+  const sql = MIGRATIONS.find((m) => m.id === '006_insights')?.sql ?? '';
+  assert.match(sql, /primary key \(job, period_start\)/);
+  assert.match(sql, /create index insights_created on insights \(created_at\)/);
+});
