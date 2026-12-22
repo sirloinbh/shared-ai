@@ -3,6 +3,11 @@ services:
   db:
     image: postgres:17-alpine
     restart: unless-stopped
+    # Container hardening (project-standards docs/conventions/containers.md, threat H1). Postgres starts as root to fix the data
+    # directory ownership, then drops to its own user; its root filesystem stays writable for now.
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
     environment:
       POSTGRES_DB: ai
       POSTGRES_USER: ai
@@ -19,6 +24,11 @@ services:
     build: { context: ./backend, secrets: [npm_token] }
     image: shared-ai-backend:${IMAGE_TAG:-local}
     restart: unless-stopped
+    # Runs as the image's `node` user; nothing may be written outside /tmp (project-standards docs/conventions/containers.md).
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
     # A tiny init as PID 1 passes SIGTERM on to node, so `docker compose stop api` ends at once instead of after 10 s (#7).
     init: true
     depends_on:
