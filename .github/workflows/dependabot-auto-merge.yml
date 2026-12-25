@@ -1,0 +1,55 @@
+# Managed file. Edit it in sirloinbh/project-standards templates/service/.github/workflows/
+# Merges Dependabot's patch and minor update PRs once the required checks pass, and labels major ones for review (ADR-0037, #38).
+# User decision 2026-12-22: this also applies in the app repos, although a merge to main is a production deploy.
+# It runs on pull_request_target so the token may write for a Dependabot PR; it never checks out or runs the PR's code.
+# With the repo setting "Allow auto-merge" (docs/repo-settings.md) and the required checks of the branch protection,
+# `gh pr merge --auto` waits for them and merges only when they are green; without it the job waits for the checks itself.
+name: dependabot-auto-merge
+
+on: pull_request_target
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      # A grouped PR holds only the updates of its group, so the group name is enough; a PR with no group has one update.
+      - name: Merge patch and minor updates after CI
+        if: ${{ endsWith(steps.metadata.outputs.dependency-group, 'minor-patch') || (steps.metadata.outputs.dependency-group == '' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')) }}
+        # Auto-merge waits for the required checks. Where GitHub does not offer it (a private repo on the Free plan has
+        # neither auto-merge nor branch protection), wait for the PR's checks here and merge only when all are green.
+        run: |
+          if gh pr merge --auto --merge "$PR_URL"; then exit 0; fi
+          echo "::notice::Auto-merge is not available here; waiting for the checks, then merging."
+          found=no
+          for _ in $(seq 1 30); do
+            if [ -n "$(gh pr checks "$PR_URL" 2>/dev/null)" ]; then found=yes; break; fi
+            sleep 10
+          done
+          if [ "$found" = no ]; then
+            echo "::notice::No check appeared on the PR within 5 minutes; it stays open."
+            exit 0
+          fi
+          if gh pr checks "$PR_URL" --watch --fail-fast; then
+            gh pr merge --merge "$PR_URL"
+          else
+            echo "::notice::A check failed; the PR stays open for a review."
+          fi
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Label major updates and leave them open
+        if: ${{ endsWith(steps.metadata.outputs.dependency-group, 'major') || steps.metadata.outputs.update-type == 'version-update:semver-major' }}
+        run: gh pr edit "$PR_URL" --add-label major-update
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

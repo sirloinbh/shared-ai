@@ -2,7 +2,10 @@
 # Managed file. Edit it in sirloinbh/project-standards templates/deploy/deploy/
 # Database backups of shared-ai on the Lightsail server (#262).
 #   backup.sh dump [label]  pg_dump to /var/backups/ai (14 days), row counts beside it,
-#                           and a copy to S3 when the server .env names a bucket
+#                           and a copy to S3 when the server .env names a bucket. The S3 copy is encrypted
+#                           with age (<file>.age) when BACKUP_AGE_RECIPIENT, the owner's PUBLIC key, is set;
+#                           the private key stays offline with the owner (#36). Without a recipient the copy
+#                           goes unencrypted, with a warning, so backups keep working until the key is set
 #                           (exit 3: dumped, but the S3 copy failed)
 #   backup.sh verify        restore the newest dump into a throwaway postgres container and
 #                           compare its row counts with the ones taken at dump time
@@ -45,9 +48,12 @@ signal_message=""
 restore_container=""
 # The unfinished dump file while pg_dump runs; removed on any exit so a failed dump leaves nothing behind (#874).
 partial_file=""
+# The encrypted copy waiting for its upload; removed on any exit.
+encrypted_file=""
 finish() {
   local status=$?
   if [ -n "$partial_file" ]; then rm -f "$partial_file"; fi
+  if [ -n "$encrypted_file" ]; then rm -f "$encrypted_file"; fi
   if [ -n "$restore_container" ]; then docker rm -f "$restore_container" > /dev/null 2>&1 || true; fi
   if [ -n "$signal_check" ] && [ -f deploy/notify.sh ]; then
     if [ "$status" -eq 0 ]; then
@@ -77,7 +83,7 @@ end \$\$"
 # Uploads one file with SigV4 signing built into curl, so the server needs no AWS CLI.
 # The key pair goes to curl on standard input and never appears in the process list or the log.
 upload() {
-  local file=$1 bucket region id secret
+  local file=$1 bucket region id secret recipient name
   bucket=$(shared_value BACKUP_S3_BUCKET)
   if [ -z "$bucket" ]; then
     echo "S3 upload skipped: BACKUP_S3_BUCKET is not set in $shared_env or .env"
@@ -91,11 +97,33 @@ upload() {
     echo "S3 upload failed: BACKUP_AWS_ACCESS_KEY_ID or BACKUP_AWS_SECRET_ACCESS_KEY is missing in $shared_env and .env" >&2
     return 1
   fi
+  # Encrypt with age before the file leaves the server (#36, threat C4): a leaked bucket or read key then exposes
+  # nothing. Only the public key is here. A recipient that is set but cannot be used never falls back to a
+  # plain upload: the copy fails (exit 3) and the local dump stays.
+  recipient=$(shared_value BACKUP_AGE_RECIPIENT)
+  name=$(basename "$file")
+  if [ -n "$recipient" ]; then
+    if [[ ! "$recipient" =~ ^age1[a-z0-9]+$ ]]; then
+      echo "S3 upload failed: BACKUP_AGE_RECIPIENT is not an age public key (it starts with age1)" >&2
+      return 1
+    fi
+    if ! command -v age > /dev/null; then
+      echo "S3 upload failed: BACKUP_AGE_RECIPIENT is set but age is not installed (sudo apt-get install -y age)" >&2
+      return 1
+    fi
+    encrypted_file=$dir/.upload-$name.age
+    age -r "$recipient" -o "$encrypted_file" "$file"
+    file=$encrypted_file
+    name=$name.age
+  else
+    echo "warning: BACKUP_AGE_RECIPIENT is not set; $name goes to S3 UNENCRYPTED (generate an age key pair and set the public key, docs/runbooks/backup-restore.md)" >&2
+  fi
   printf 'user = "%s:%s"\n' "$id" "$secret" |
     curl -fsS -K - --aws-sigv4 "aws:amz:$region:s3" \
       -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
-      --upload-file "$file" "https://$bucket.s3.$region.amazonaws.com/shared-ai/$(basename "$file")" > /dev/null
-  echo "uploaded shared-ai/$(basename "$file") to s3://$bucket"
+      --upload-file "$file" "https://$bucket.s3.$region.amazonaws.com/shared-ai/$name" > /dev/null
+  if [ -n "$encrypted_file" ]; then rm -f "$encrypted_file"; encrypted_file=""; fi
+  echo "uploaded shared-ai/$name to s3://$bucket"
 }
 
 dump() {

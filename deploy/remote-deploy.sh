@@ -36,7 +36,8 @@ export NODE_AUTH_TOKEN="${NODE_AUTH_TOKEN:-}"
 # @ssm=<parameter> is read on each deploy and exported, so compose passes it to the containers
 # and the server .env holds no copy. Apps with features.claude also get ANTHROPIC_API_KEY from
 # /sirloinbh/shared/anthropic-api-key when .env.example does not tag it. The SSM key pair is in
-# the shared server file /opt/project-standards/.env (or the app .env). Without it, or when a
+# this app's own /opt/<app>/.env (SECRETS_AWS_*, one reader user per app); the shared server file
+# /opt/project-standards/.env is the fallback until the app has its own. Without a pair, or when a
 # read fails, a value already in .env stays in use. Values are never printed. A key whose comment
 # line also has @required must be readable: the deploy stops when it is not (#696).
 ssm_keys() {
@@ -48,7 +49,13 @@ ssm_keys() {
 }
 load_ssm_env() {
   local list key name required value have_pair=1
-  grep -qs '^SECRETS_AWS_ACCESS_KEY_ID=.' "${STANDARDS_ENV_FILE:-/opt/project-standards/.env}" .env || have_pair=0
+  if grep -qs '^SECRETS_AWS_ACCESS_KEY_ID=.' .env; then
+    :
+  elif grep -qs '^SECRETS_AWS_ACCESS_KEY_ID=.' "${STANDARDS_ENV_FILE:-/opt/project-standards/.env}"; then
+    echo "warning: no SECRETS_AWS_ACCESS_KEY_ID in .env; reading SSM with the shared key (put this app's own key there: scripts/server-key.sh create secrets-shared-ai)" >&2
+  else
+    have_pair=0
+  fi
   list=$(ssm_keys)
   if [ "false" = true ] && ! printf '%s\n' "$list" | grep -q '^ANTHROPIC_API_KEY '; then
     list=$(printf '%s\n%s' "$list" 'ANTHROPIC_API_KEY /sirloinbh/shared/anthropic-api-key 0')
