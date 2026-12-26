@@ -112,16 +112,31 @@ upload() {
       return 1
     fi
     encrypted_file=$dir/.upload-$name.age
-    age -r "$recipient" -o "$encrypted_file" "$file"
+    # `set -e` is off here too (see the upload below), so check age itself: it can fail after writing part of its
+    # output (a full disk), and that part must never be uploaded as a good backup (#1764).
+    if ! age -r "$recipient" -o "$encrypted_file" "$file"; then
+      echo "S3 upload failed: age could not encrypt $name; nothing was uploaded for it" >&2
+      rm -f "$encrypted_file"
+      encrypted_file=""
+      return 1
+    fi
     file=$encrypted_file
     name=$name.age
   else
     echo "warning: BACKUP_AGE_RECIPIENT is not set; $name goes to S3 UNENCRYPTED (generate an age key pair and set the public key, docs/runbooks/backup-restore.md)" >&2
   fi
-  printf 'user = "%s:%s"\n' "$id" "$secret" |
+  # A bucket with Object Lock refuses a PUT without Content-MD5 or an x-amz-checksum header (400 InvalidRequest, #1754), so the
+  # MD5 of the file goes along; a bucket without Object Lock accepts it too. `upload` runs inside `if !`, where `set -e` is off,
+  # so the result of the pipeline is checked here: a refused upload must fail the copy (exit 3), never print "uploaded".
+  md5=$(openssl dgst -md5 -binary "$file" | base64)
+  if ! printf 'user = "%s:%s"\n' "$id" "$secret" |
     curl -fsS -K - --aws-sigv4 "aws:amz:$region:s3" \
-      -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' \
-      --upload-file "$file" "https://$bucket.s3.$region.amazonaws.com/shared-ai/$name" > /dev/null
+      -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' -H "Content-MD5: $md5" \
+      --upload-file "$file" "https://$bucket.s3.$region.amazonaws.com/shared-ai/$name" > /dev/null; then
+    echo "S3 upload failed: $name was refused by s3://$bucket" >&2
+    if [ -n "$encrypted_file" ]; then rm -f "$encrypted_file"; encrypted_file=""; fi
+    return 1
+  fi
   if [ -n "$encrypted_file" ]; then rm -f "$encrypted_file"; encrypted_file=""; fi
   echo "uploaded shared-ai/$name to s3://$bucket"
 }

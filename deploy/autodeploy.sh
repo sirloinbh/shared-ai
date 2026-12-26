@@ -118,9 +118,13 @@ if [ "$(head -n 1 "$runs_cache" 2> /dev/null | cut -d' ' -f1)" = "$full" ]; then
 fi
 etag_args=()
 [ -z "$cached_etag" ] || etag_args=(-H "If-None-Match: $cached_etag")
+# The 13 timers share one server IP, so a burst of merges used up the 60 unauthenticated calls an hour and every poll got 403 (#1751).
+# The ops token (the same SSM value as the deployment record, ADR-0014) raises the limit to 5000: it goes to curl on standard input,
+# never as an argument, and is never printed. Without a token, or when SSM fails, the call is unauthenticated as before.
+ops_token=$(bash deploy/ssm-get.sh /sirloinbh/shared/github-ops-token 2> /dev/null) || ops_token=
 resp_headers=$(mktemp)
 state=
-if runs=$(curl -fsS -m 30 -D "$resp_headers" -H 'Accept: application/vnd.github+json' ${etag_args[@]+"${etag_args[@]}"} \
+if runs=$({ if [ -n "$ops_token" ]; then printf 'header = "Authorization: Bearer %s"\n' "$ops_token"; else :; fi; } | curl -fsS -m 30 -K - -D "$resp_headers" -H 'Accept: application/vnd.github+json' ${etag_args[@]+"${etag_args[@]}"} \
   "https://api.github.com/repos/$repo/actions/runs?head_sha=$full&per_page=100"); then
   if [ -z "$runs" ] && [ -n "$cached_etag" ] && grep -qi '^HTTP/[0-9.]* 304' "$resp_headers"; then
     runs=$(tail -n +2 "$runs_cache")
