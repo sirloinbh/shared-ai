@@ -49,7 +49,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -78,6 +78,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
       store: new ChatStore(db),
       caller: new ClaudeCaller({ client, db, monthlyTokenLimit: 1000, log: () => {} }),
       owner: OWNER,
+      openToUsers: options.openToUsers,
       model: 'claude-opus-5-5',
       keepAliveMs: 60_000,
       requestsPerMinute: options.requestsPerMinute,
@@ -378,6 +379,59 @@ test('refused tool calls and a burst of 429s are counted as events without any i
     assert.deepEqual(hits[0], ['tool_call.refused', 'dev-career-portfolio', 'workout_memo__add_workout:write_not_allowed']);
     assert.ok(hits.filter((h) => h[0] === 'rate_limit.hit').length >= 2);
     assert.ok(!JSON.stringify(hits).includes('do-not-send'));
+  } finally {
+    await s.close();
+  }
+});
+
+const TOOL_PATH = '/api/service/tools/workout_memo__list_workouts';
+const INPUT = { from: '2026-01-01', to: '2026-01-31' };
+
+test('while only the owner may use the service, a call for another user is refused; owner and system are accepted', async () => {
+  const s = await setup({ answers: [message([text('Done.')])] });
+  try {
+    for (const actingUser of [OWNER, 'system']) assert.equal((await s.post(TOOL_PATH, { input: INPUT, actingUser })).status, 200, actingUser);
+    assert.deepEqual(s.app.state.calls.map((c) => c.caller.owner), [OWNER, OWNER]);
+    assert.equal((await s.post(TOOL_PATH, { input: INPUT, actingUser: 'user-2' })).status, 403);
+    assert.equal((await s.post('/api/service/chat', { ...BODY, actingUser: 'user-2' })).status, 403);
+    assert.equal(s.app.state.calls.length, 2);
+    assert.equal(s.requests.length, 0);
+    for (const actingUser of ['', 7, null, 'x'.repeat(129)]) assert.equal((await s.post(TOOL_PATH, { input: INPUT, actingUser })).status, 400, String(actingUser));
+    assert.equal((await s.post('/api/service/chat', { ...BODY, actingUser: 'system' })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a call without actingUser is the owner\'s and is logged, until the service is open to users', async () => {
+  const closed = await setup();
+  try {
+    assert.equal((await closed.post(TOOL_PATH, { input: INPUT })).status, 200);
+    assert.equal(closed.app.state.calls[0]?.caller.owner, OWNER);
+    assert.ok(closed.logs.map((l) => JSON.parse(l) as { actingUser?: string }).some((l) => l.actingUser === 'missing'));
+  } finally {
+    await closed.close();
+  }
+  const open = await setup({ openToUsers: true });
+  try {
+    assert.equal((await open.post(TOOL_PATH, { input: INPUT })).status, 400);
+    assert.equal((await open.post('/api/service/chat', BODY)).status, 400);
+    assert.equal(open.app.state.calls.length, 0);
+    assert.equal(open.requests.length, 0);
+  } finally {
+    await open.close();
+  }
+});
+
+test('once open to users, a call is signed for the user it names, in chat too', async () => {
+  const s = await setup({ openToUsers: true, answers: [message([toolUse('t1', 'workout_memo__list_workouts', INPUT)], 'tool_use'), message([text('Done.')])] });
+  try {
+    assert.equal((await s.post(TOOL_PATH, { input: INPUT, actingUser: 'user-2' })).status, 200);
+    await (await s.post('/api/service/chat', { ...BODY, actingUser: 'user-2' })).text();
+    assert.deepEqual(s.app.state.calls.map((c) => c.caller.owner), ['user-2', 'user-2']);
+    // The conversation is that user's: the owner's calls cannot continue it.
+    const conversationId = '11111111-1111-4111-8111-111111111111';
+    assert.equal((await s.post('/api/service/chat', { ...BODY, conversationId, actingUser: OWNER })).status, 404);
   } finally {
     await s.close();
   }

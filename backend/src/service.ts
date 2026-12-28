@@ -1,5 +1,6 @@
 // The service-token caller API (#53): the same chat turn and the same tools as the AI shell, for an app's backend.
 //   POST /api/service/chat          one conversation turn as a server-sent event stream (events as in chat.ts)
+// Both chat and tools take `actingUser`, the user a call is for: a user ID, or `system` for a scheduled job.
 //   POST /api/service/tools/:tool   one tool call: { input } -> { result }; :tool is the hub name, e.g. cert_manager__list_earned_certifications
 //   POST /api/service/weekly-review the latest weekly review: -> { review } (null when none yet)
 //   POST /api/service/review     { period: 'day' | 'week' | 'month' } the latest review of that period: -> { review } (null when none yet)
@@ -8,7 +9,8 @@
 // an Origin header (a browser) is refused. Only read-only tools are reachable, except the write tools an entry of
 // AI_SERVICE_TOKENS names for its caller: Claude is only ever offered read tools, and a direct call to any other tool
 // that changes data is refused before any app is contacted. There is no confirmation flow.
-// Every call is made for the owner with client `service:<caller>`, so each app's audit row names the caller.
+// A call is made for the acting user (`system`: the owner) with client `service:<caller>`, so each app's audit row names
+// the caller. While AI_OPEN_TO_USERS is off, only the owner and `system` are accepted.
 import { randomUUID } from 'node:crypto';
 
 import type Anthropic from '@anthropic-ai/sdk';
@@ -33,6 +35,8 @@ export type ServiceDeps = {
   /** Undefined while no Claude key is set: /chat answers 503. */
   caller: ClaudeCaller | undefined;
   owner: string;
+  /** AI_OPEN_TO_USERS: a call may be for any user, and `actingUser` is then required. */
+  openToUsers?: boolean;
   model: string;
   /** The latest weekly review (weekly-review.ts); left out, /service/weekly-review answers 404. */
   latestReview?: () => Promise<WeeklyReview | undefined>;
@@ -50,6 +54,10 @@ export type ServiceDeps = {
   /** Security events (#1606): refused tool calls, limit hits, rate limiting. Left out: none. */
   events?: SecurityEventSink;
 };
+
+/** The field of a call that names the user it is for. `system` is a scheduled job, which acts for the owner. */
+const SYSTEM_USER = 'system';
+const MAX_USER_ID = 128;
 
 /** A tool a service caller may use: it only reads (annotation and scope agree) and its app is allowed. */
 const readable = (tool: HubTool, caller: ServiceCaller) => tool.annotations.readOnlyHint && tool.scope.endsWith(':read') && (caller.apps === null || caller.apps.includes(tool.app));
@@ -109,6 +117,24 @@ export function createServiceRouter(deps: ServiceDeps): Router {
   });
   router.use('/service', express.json({ limit: '32kb' }));
 
+  /**
+   * The user a chat or tool call is for: `owner` to sign with and `userId` for the usage row (none for a scheduled job).
+   * While only the owner may use the service, a call without `actingUser` is still the owner's (callers are adding the
+   * field) and is logged; with AI_OPEN_TO_USERS it is refused, because it could be another user's call.
+   */
+  const actingFor = (req: Request, caller: ServiceCaller, route: string): { owner: string; userId?: string } | { status: 400 | 403; error: string } => {
+    const value = (req.body as { actingUser?: unknown } | undefined)?.actingUser;
+    if (value === undefined) {
+      if (deps.openToUsers) return { status: 400, error: 'actingUser is required: a user ID, or system for a scheduled job' };
+      log(JSON.stringify({ service: 'call', caller: caller.name, route, actingUser: 'missing' }));
+      return { owner: deps.owner };
+    }
+    if (typeof value !== 'string' || !value || value.length > MAX_USER_ID) return { status: 400, error: 'actingUser must be a user ID or system' };
+    if (value === SYSTEM_USER) return { owner: deps.owner };
+    if (value !== deps.owner && !deps.openToUsers) return { status: 403, error: 'Only the owner may use the AI service' };
+    return { owner: value, userId: value };
+  };
+
   router.post('/service/tools/:tool', async (req: Request, res: Response) => {
     const caller = res.locals.caller as ServiceCaller;
     const name = String(req.params.tool);
@@ -123,6 +149,11 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     };
     const input = (req.body as { input?: unknown } | undefined)?.input;
     if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) return reply(400, { error: 'input must be an object' });
+    const acting = actingFor(req, caller, 'tools');
+    if ('error' in acting) {
+      if (acting.status === 403) deps.events?.hit('tool_call.refused', caller.name, `${name}:not_allowed_user`);
+      return reply(acting.status, { error: acting.error });
+    }
     const tool = deps.hub.get(name);
     if (!tool) return reply(404, { error: `Unknown tool ${name}` });
     // A write tool runs only when it is on this caller's write list; every other tool that changes data is refused.
@@ -131,7 +162,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     if (!write && !readable(tool, caller)) return refuse('not_available', { error: `Tool ${name} is not available to this caller` });
     try {
       // A write call asks for the write scope only; the app checks it and writes the audit row with client service:<caller>.
-      const result = write ? await deps.hub.call(name, input ?? {}, { client: `service:${caller.name}`, scopes: [tool.scope] }) : await viewFor(deps.hub, caller).call(name, input ?? {}, { client: `service:${caller.name}` });
+      const context = { client: `service:${caller.name}`, owner: acting.owner };
+      const result = write ? await deps.hub.call(name, input ?? {}, { ...context, scopes: [tool.scope] }) : await viewFor(deps.hub, caller).call(name, input ?? {}, context);
       return reply(200, { result });
     } catch (err) {
       if (err instanceof ToolCallError) return reply(err.status >= 400 && err.status < 600 ? err.status : 502, { error: err.message });
@@ -197,16 +229,21 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     if (!body.success) return void (note(caller.name, 'chat', 400), res.status(400).json({ error: 'Invalid request' }));
     if (!deps.caller) return void (note(caller.name, 'chat', 503), res.status(503).json({ error: 'The AI service has no Claude key yet' }));
     const { messages: input, context } = body.data;
+    const acting = actingFor(req, caller, 'chat');
+    if ('error' in acting) {
+      if (acting.status === 403) deps.events?.hit('tool_call.refused', caller.name, 'chat:not_allowed_user');
+      return void (note(caller.name, 'chat', acting.status), res.status(acting.status).json({ error: acting.error }));
+    }
 
     let conversationId = body.data.conversationId;
     let history: Anthropic.MessageParam[] = [];
     if (conversationId) {
-      const loaded = await deps.store.load(conversationId, deps.owner);
+      const loaded = await deps.store.load(conversationId, acting.owner);
       if (!loaded) return void (note(caller.name, 'chat', 404), res.status(404).json({ error: 'Unknown conversation' }));
       history = loaded;
     } else {
       conversationId = newId();
-      await deps.store.create(conversationId, deps.owner);
+      await deps.store.create(conversationId, acting.owner);
     }
     if (history.length >= 80) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is too long: start a new one' }));
     if (busy.has(conversationId)) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is still answering' }));
@@ -230,7 +267,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
         hub: viewFor(deps.hub, caller),
         request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
-        context: { conversationId, app: context.app, page: context.page, client: `service:${caller.name}` },
+        // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.
+        context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, page: context.page, client: `service:${caller.name}` },
         // Only read tools are offered, so nothing asks; a tool that did would be refused.
         approve: () => Promise.resolve(false),
         hooks: {
@@ -242,7 +280,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
           onToolResult: (use, result) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: summaryOf(result) }),
         },
       });
-      await deps.store.save(conversationId, deps.owner, messages);
+      await deps.store.save(conversationId, acting.owner, messages);
       send({ type: 'done', conversationId });
     } catch (err) {
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
