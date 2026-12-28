@@ -1,5 +1,5 @@
 {
-  "centralSha": "9d93baf2219f2568ce36f11dc2897a65378524e4",
+  "centralSha": "0f44e72c35899db94e8a39492c64800aaf83c104",
   "profile": "service",
   "project": null,
   "files": {
@@ -10,7 +10,7 @@
     },
     ".claude/hooks/block-package-installs.mjs": {
       "mode": "full",
-      "sha256": "10a3bdaa5597bde0580451adf8515b9e3997714b6fc2e82419f24ee28a5bfc19",
+      "sha256": "a6cd418ae464af10d33be8a07b7c2c6d1c8257f99559c519748dd79d4204bbe9",
       "source": "templates/common/.claude/hooks/block-package-installs.mjs"
     },
     ".claude/hooks/pc-setup-notice.mjs": {
@@ -90,7 +90,7 @@
     },
     ".github/dependabot.yml": {
       "mode": "full",
-      "sha256": "43d6a708ed693736bc149886799ee9ed7742f90fb1f2f42d14d2205203764eb2",
+      "sha256": "7cd82393e7c8cfc5ad22bfc7fc13ec150bd93e906855748e7062e9c279285db0",
       "source": "templates/service/.github/dependabot.yml"
     },
     ".github/ISSUE_TEMPLATE/task.md": {
@@ -105,7 +105,7 @@
     },
     ".github/workflows/ci.yml": {
       "mode": "full",
-      "sha256": "421a6aa0293cb61da2f49f440027bc77ea6ccd87a75e9feb78d1e002f92185da",
+      "sha256": "efac407a2ac40da46aa57d18810c770a428f73c3819114889d3ec4dd3a0386a8",
       "source": "templates/service/.github/workflows/ci.yml.tmpl"
     },
     ".github/workflows/dependabot-auto-merge.yml": {
@@ -135,7 +135,7 @@
     },
     ".standards/check.mjs": {
       "mode": "full",
-      "sha256": "0dbf220d7582965815b11c47a80ac702ce7b203c2e3c607867bff15da66906e8",
+      "sha256": "1c24565c5990711b335f242724ce81c4d7ad056129a87bdb8623c409e78b0688",
       "source": "scripts/standards-check.mjs"
     },
     ".standards/ioc-scan.mjs": {
@@ -145,7 +145,7 @@
     },
     ".standards/lib/env-tags.mjs": {
       "mode": "full",
-      "sha256": "337cd27cdd736960cedb4f8fca597f1e6721446ffadaa9e36d0a25aa44cfebfd",
+      "sha256": "424722a30c3b7dfdc12058765ac7917ef1aa7487cddac91cfb81bae8d90a853b",
       "source": "scripts/lib/env-tags.mjs"
     },
     ".standards/lib/hash.mjs": {
@@ -155,7 +155,7 @@
     },
     ".standards/lib/manifest.mjs": {
       "mode": "full",
-      "sha256": "cd27f8b1877953444c098a406bedef1eb455fe15403fda194ef47d76bbb85f03",
+      "sha256": "841ee4aef5726eb5cfc04de1f00d017d9128e9272a7b1b90f5e735c1aa2c3006",
       "source": "scripts/lib/manifest.mjs"
     },
     ".standards/lib/render.mjs": {
@@ -209,7 +209,7 @@
     },
     "backend/src/apps.generated.ts": {
       "mode": "full",
-      "sha256": "5a699bf20f88f5abb63fda7aecf6dbf4f5583917a352a7b525c4465bb3714766",
+      "sha256": "879a8508e7488c10b0e7a88d0b0e15aa517ef4db02d82e0b24f7f60bb8d000f5",
       "source": "scripts/lib/generated.mjs"
     },
     "backend/test/standard/audit.ts": {
@@ -294,7 +294,7 @@
     },
     "deploy/report.sh": {
       "mode": "full",
-      "sha256": "21774e9ce54e92566ae002d0abc2208ac19752e06314661643366040aec4ceea",
+      "sha256": "1a463fc1b2da4a486e5600b848d5d5304b3ccaa556fb8fb6437bb9661cce4557",
       "source": "templates/deploy/deploy/report.sh.tmpl"
     },
     "deploy/report.timer": {
@@ -364,5 +364,6 @@
     }
   },
   "packages": {},
-  "registry": null
+  "registry": null,
+  "service": "shared-ai"
 }

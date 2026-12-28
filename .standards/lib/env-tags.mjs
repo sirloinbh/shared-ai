@@ -55,6 +55,14 @@ export function ssmPathProblem(parameter, app) {
   return null;
 }
 
+/**
+ * The @ssm= tags of a shared service that point at another app's or service's path (#1827). Its own reader key may not
+ * read them. Returned as warnings, so a repo that still has one keeps a green check while it moves the tag.
+ */
+export function ssmServiceWarnings(entries, service) {
+  return entries.filter((e) => e.ssm && ssmPathProblem(e.ssm, service)).map((e) => `.env.example: ${e.key}: ${ssmPathProblem(e.ssm, service)}. Keep this service's copy under its own path (ADR-0014).`);
+}
+
 /** Problems with the @ssm= tags of one app's .env.example entries. */
 export function ssmProblems(entries, app) {
   const problems = [];

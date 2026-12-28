@@ -12,7 +12,8 @@
 # UTC ISO time; 24 hours when the file is missing), plus the lines remote-deploy.sh saved before it
 # replaced the container (.errors-before-deploy.log, emptied after a send). remote-deploy.sh saves with
 # the same start time, so a container that ran across a report is not counted twice (#644).
-# The line gets errors=<N> and, when N > 0, up to 5 "<requestId> <status> <path>" entries, never a message.
+# The line gets errors=<N> and, when N > 0, up to 5 "<requestId> <status> <path>" entries, never a message. The report leaves the
+# server, so a path segment that looks like a token or an id (20 or more characters with a digit or a capital) is sent as [redacted].
 # Sign-ins (#1089): a service that logs "event":"sign_in" lines (shared-auth) also gets signins=<N> refused=<M>
 # from the same window and saved file; repos without such lines get no sign-in field.
 # Slowest queries (#1343): the sent report also lists the top 5 statements by total time from pg_stat_statements of the
@@ -110,12 +111,17 @@ api_lines() {
 # count, but the ID is listed once, with the status and path from the request line.
 error_entries() {
   awk '
+    function redact(v,   part, count, j, out) {
+      count = split(v, part, "/")
+      for (j = 1; j <= count; j++) { if (length(part[j]) >= 20 && part[j] ~ /[0-9A-Z]/) part[j] = "[redacted]"; out = out (j > 1 ? "/" : "") part[j] }
+      return out
+    }
     function field(re, skip,   v) { if (match($0, re)) { v = substr($0, RSTART + skip, RLENGTH - skip); sub(/"$/, "", v); return v } return "-" }
     { id = field("\"requestId\":\"[A-Za-z0-9_.-]*\"", 13); st = field("\"status\":[0-9]+", 9); p = field("\"path\":\"[^\"]*\"", 8)
       if (id == "-") id = "no-id"
       if (!(id in seen)) { if (n >= 5) next; order[++n] = id; seen[id] = 1; status[id] = st; path[id] = p }
       else if (status[id] == "-") { status[id] = st; path[id] = p } }
-    END { for (i = 1; i <= n; i++) printf "%s%s %s %s", (i > 1 ? ", " : ""), order[i], status[order[i]], path[order[i]] }
+    END { for (i = 1; i <= n; i++) printf "%s%s %s %s", (i > 1 ? ", " : ""), order[i], status[order[i]], redact(path[order[i]]) }
   ' <<< "$1"
 }
 error_count() { if [ -z "$1" ]; then echo 0; else printf '%s\n' "$1" | awk 'END { print NR }'; fi; }

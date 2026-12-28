@@ -9,7 +9,7 @@ export const MODES = ['full', 'section', 'fields'];
 /**
  * files: [{ path, mode: "full", content }, { path, mode: "section", content }, { path, mode: "fields", fields: { "engines.node": "24.21.0" } }]
  */
-export function buildManifest({ centralSha, profile, project, files, packages = {}, registry = null }) {
+export function buildManifest({ centralSha, profile, project, files, packages = {}, registry = null, service = null }) {
   const entries = {};
   for (const f of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     if (!MODES.includes(f.mode)) throw new Error(`${f.path}: unknown mode "${f.mode}"`);
@@ -24,7 +24,7 @@ export function buildManifest({ centralSha, profile, project, files, packages = 
     }
     if (f.mode === 'fields') entries[f.path] = { mode: 'fields', fields: f.fields, ...source };
   }
-  return { centralSha, profile, project, files: entries, packages, registry };
+  return { centralSha, profile, project, files: entries, packages, registry, ...(service ? { service } : {}) };
 }
 
 /**

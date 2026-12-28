@@ -14,3 +14,19 @@ export const REGISTRY_APPS: readonly (readonly [string, number])[] = [
   ['home', 3115],
   ['job-hunt', 3116],
 ];
+
+// Who may use each app: shared-ai offers a user who is not the owner no tool of an owner-only app (sirloinbh/shared-ai#107).
+export const APP_MODES: Readonly<Record<string, 'open' | 'owner-only'>> = {
+  'workout-memo': 'owner-only',
+  'study-log': 'open',
+  'health-log': 'owner-only',
+  'life-journal': 'open',
+  'money-ledger': 'open',
+  'cert-manager': 'open',
+  'plan-routine': 'open',
+  'dev-career-portfolio': 'open',
+  'mock-trading': 'open',
+  'news-digest': 'open',
+  'home': 'open',
+  'job-hunt': 'open',
+};
