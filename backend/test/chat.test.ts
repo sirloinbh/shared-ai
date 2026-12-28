@@ -536,3 +536,20 @@ test('the monthly token cap follows the plan in the session, and a plan not list
     await other.close();
   }
 });
+
+test('the session check names the app, and a consent refusal is told apart from an outage', async () => {
+  let sent: Headers | undefined;
+  const check = createSessionCheck({ authUrl: 'http://auth.test', fetch: (async (_url: string, init?: RequestInit) => ((sent = new Headers(init?.headers)), new Response(JSON.stringify({ error: 'consent_required' }), { status: 403 }))) as typeof fetch });
+  assert.deepEqual(await check('sirloinbh.session_token=abc'), { status: 'refused', reason: 'consent_required' });
+  assert.equal(sent?.get('x-sirloinbh-app'), 'ai');
+  const s = await setup({ openToUsers: true, session: check });
+  try {
+    const res = await fetch(`${s.base}/api/chat`, { method: 'POST', headers: HEADERS, body: JSON.stringify(BODY) });
+    assert.equal(res.status, 403);
+    assert.match(((await res.json()) as { error: string }).error, /terms/);
+    assert.equal((await fetch(`${s.base}/api/chat/usage`, { headers: { origin: ORIGIN, cookie: HEADERS.cookie } })).status, 403);
+    assert.equal(s.requests.length, 0);
+  } finally {
+    await s.close();
+  }
+});
