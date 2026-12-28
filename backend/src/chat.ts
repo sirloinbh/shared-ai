@@ -19,7 +19,7 @@ import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { ChatStore } from './chat-store.js';
 import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
-import { runToolLoop } from './loop.js';
+import { openAppsView, runToolLoop } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
 import type { SecurityEventSink } from './security-events.js';
 import { monthStart, userMonthTokens } from './usage.js';
@@ -265,7 +265,7 @@ export function createChatRouter(deps: ChatDeps): Router {
     try {
       const { messages } = await runToolLoop({
         caller: deps.caller,
-        hub: deps.hub,
+        hub: isOwner ? deps.hub : openAppsView(deps.hub),
         request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
         context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell', userTokenLimit: limitFor(user) },

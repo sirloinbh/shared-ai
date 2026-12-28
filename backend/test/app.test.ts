@@ -47,9 +47,10 @@ test('the config needs the signing key, the database, and a positive monthly tok
   assert.throws(() => loadConfig({ ...env, AI_TOOLS_SIGNING_KEY: '' }), /AI_TOOLS_SIGNING_KEY/);
 });
 
-test('the service does not start with AI_OPEN_TO_USERS on (#107)', () => {
+test('AI_OPEN_TO_USERS is off unless it says true (#107)', () => {
   const env = { DATABASE_URL: 'postgres://x', AI_TOOLS_SIGNING_KEY: 'k', AI_MONTHLY_TOKEN_LIMIT: '1', AI_TOOL_APPS: 'a=http://a' };
   assert.equal(loadConfig(env).openToUsers, false);
   assert.equal(loadConfig({ ...env, AI_OPEN_TO_USERS: 'false' }).openToUsers, false);
-  assert.throws(() => loadConfig({ ...env, AI_OPEN_TO_USERS: ' TRUE ' }), /AI_OPEN_TO_USERS/);
+  assert.equal(loadConfig({ ...env, AI_OPEN_TO_USERS: ' TRUE ' }).openToUsers, true);
+  assert.equal(loadConfig({ ...env, AI_OPEN_TO_USERS: '1' }).openToUsers, false);
 });

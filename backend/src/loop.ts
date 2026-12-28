@@ -3,6 +3,7 @@
 // row. A tool that is not read-only runs only when `approve` says yes (the shell asks the owner).
 import type Anthropic from '@anthropic-ai/sdk';
 
+import { openToAll } from './apps.js';
 import type { ClaudeCaller, RequestContext } from './claude.js';
 import type { CallContext, HubTool, ToolHub } from './hub.js';
 import { ToolCallError } from './hub.js';
@@ -26,6 +27,22 @@ export function claudeTools(tools: readonly HubTool[], firstApp?: string): Anthr
 
 /** The part of the hub a turn uses, so a caller can be given a filtered view (service callers see read tools only). */
 export type ToolSource = Pick<ToolHub, 'list' | 'get' | 'call'>;
+
+/** The hub as a user who is not the owner sees it: no tool of an owner-only app is offered or found (#107). */
+export function openAppsView(hub: ToolSource): ToolSource {
+  const get = (name: string) => {
+    const tool = hub.get(name);
+    return tool && openToAll(tool.app) ? tool : undefined;
+  };
+  return {
+    list: () => hub.list().filter((tool) => openToAll(tool.app)),
+    get,
+    call: (name, input, context) => {
+      if (!get(name)) throw new ToolCallError(403, `Tool ${name} is not available to this user`);
+      return hub.call(name, input, context);
+    },
+  };
+}
 
 export type ToolLoopHooks = {
   /** Every Claude answer, as it arrives. */

@@ -31,6 +31,8 @@ const chat = config.authUrl
 if (!chat) console.error('WARNING: AUTH_INTERNAL_URL is not set, so /api/chat is off');
 else if (config.owner === 'owner') console.error('WARNING: AI_OWNER_ID is not set, so no one may use /api/chat');
 
+if (config.openToUsers) console.error('WARNING: AI_OPEN_TO_USERS is on: every signed-in user may use the tools of the open apps. Those apps must scope their data per user (sirloinbh/project-standards#1321)');
+
 const capture = chat ? { session: chat.session, caller, hub, owner: config.owner, model: config.model, events } : undefined;
 const today = chat ? { session: chat.session, hub, owner: config.owner } : undefined;
 const review = chat ? { session: chat.session, db: pool, owner: config.owner } : undefined;

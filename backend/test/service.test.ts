@@ -17,7 +17,7 @@ import { createSigner } from '../src/signing.js';
 import type { Insight } from '../src/insights.js';
 import type { PeriodReview } from '../src/period-review.js';
 import type { WeeklyReview } from '../src/weekly-review.js';
-import { startFakeApp } from './fake-app.js';
+import { startFakeApp, WORKOUT_TOOLS } from './fake-app.js';
 
 const OWNER = 'user-1';
 const TOKEN = 'test-token-for-dev-career-portfolio-0123456789';
@@ -52,11 +52,12 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; callerLimit?: number; maxConcurrent?: number; hold?: Promise<void>; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
+async function setup(options: { appName?: string; callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; callerLimit?: number; maxConcurrent?: number; hold?: Promise<void>; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
-  const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
-  const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }], signer, owner: OWNER, log: () => {} });
+  const appName = options.appName ?? 'workout-memo';
+  const app = await startFakeApp(appName, createPublicKey(signer.publicKeyPem()), WORKOUT_TOOLS.map((t) => ({ ...t, scope: t.scope.replace('workout-memo', appName) })));
+  const hub = new ToolHub({ apps: [{ name: appName, url: app.url }], signer, owner: OWNER, log: () => {} });
   await hub.refresh();
   const db = memoryDb();
   const answers = [...(options.answers ?? [])];
@@ -470,9 +471,9 @@ test('a call without actingUser is the owner\'s and is logged, until the service
 });
 
 test('once open to users, a call is signed for the user it names, in chat too', async () => {
-  const s = await setup({ openToUsers: true, answers: [message([toolUse('t1', 'workout_memo__list_workouts', INPUT)], 'tool_use'), message([text('Done.')])] });
+  const s = await setup({ openToUsers: true, appName: 'study-log', answers: [message([toolUse('t1', 'study_log__list_workouts', INPUT)], 'tool_use'), message([text('Done.')])] });
   try {
-    assert.equal((await s.post(TOOL_PATH, { input: INPUT, actingUser: 'user-2' })).status, 200);
+    assert.equal((await s.post('/api/service/tools/study_log__list_workouts', { input: INPUT, actingUser: 'user-2' })).status, 200);
     await (await s.post('/api/service/chat', { ...BODY, actingUser: 'user-2' })).text();
     assert.deepEqual(s.app.state.calls.map((c) => c.caller.owner), ['user-2', 'user-2']);
     // The conversation is that user's: the owner's calls cannot continue it.
@@ -480,6 +481,41 @@ test('once open to users, a call is signed for the user it names, in chat too', 
     assert.equal((await s.post('/api/service/chat', { ...BODY, conversationId, actingUser: OWNER })).status, 404);
   } finally {
     await s.close();
+  }
+});
+
+test('once open to users, another user gets no tool of an owner-only app, not even a listed write (#107)', async () => {
+  const s = await setup({ openToUsers: true, callers: `dev-career-portfolio:${TOKEN}::workout_memo__add_workout`, answers: [message([toolUse('t1', 'workout_memo__list_workouts', INPUT)], 'tool_use'), message([text('Done.')])] });
+  try {
+    assert.equal((await s.post(TOOL_PATH, { input: INPUT, actingUser: 'user-2' })).status, 403);
+    assert.equal((await s.post('/api/service/tools/workout_memo__add_workout', { input: { date: '2026-12-29' }, actingUser: 'user-2' })).status, 403);
+    await (await s.post('/api/service/chat', { ...BODY, actingUser: 'user-2' })).text();
+    assert.equal(s.requests[0]!.tools, undefined);
+    assert.equal(s.app.state.calls.length, 0);
+    for (const actingUser of [OWNER, 'system']) assert.equal((await s.post(TOOL_PATH, { input: INPUT, actingUser })).status, 200, actingUser);
+  } finally {
+    await s.close();
+  }
+});
+
+test('reviews and insights are the owner\'s: once open to users, the call has to name the owner or system (#107)', async () => {
+  const paths: [string, object][] = [['/api/service/weekly-review', {}], ['/api/service/review', { period: 'week' }], ['/api/service/insights', { since: '2026-12-27T00:00:00Z' }]];
+  const options = { latestReview: async () => undefined, insightsSince: async () => [] };
+  const open = await setup({ openToUsers: true, ...options });
+  try {
+    for (const [path, body] of paths) {
+      assert.equal((await open.post(path, body)).status, 400, path);
+      assert.equal((await open.post(path, { ...body, actingUser: 'user-2' })).status, 403, path);
+      for (const actingUser of [OWNER, 'system']) assert.equal((await open.post(path, { ...body, actingUser })).status, 200, path);
+    }
+  } finally {
+    await open.close();
+  }
+  const closed = await setup(options);
+  try {
+    for (const [path, body] of paths) assert.equal((await closed.post(path, body)).status, 200, path);
+  } finally {
+    await closed.close();
   }
 });
 

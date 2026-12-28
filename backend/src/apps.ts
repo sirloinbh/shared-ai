@@ -2,9 +2,12 @@
 // container on the private Docker network `shared-ai` (alias `<app>-api`, port = the registry `ports.api`). An app
 // that has not joined the network yet simply does not answer and stays out of the tool list.
 
-import { REGISTRY_APPS } from './apps.generated.js';
+import { APP_MODES, REGISTRY_APPS } from './apps.generated.js';
 
 export type AppTarget = { name: string; url: string };
+
+/** May a user who is not the owner use this app's tools? An app that APP_MODES does not list is owner-only (#107). */
+export const openToAll = (app: string) => APP_MODES[app] === 'open';
 
 const APP_NAME = /^[a-z][a-z0-9-]*$/;
 
