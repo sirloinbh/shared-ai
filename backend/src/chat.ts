@@ -110,7 +110,7 @@ export function summaryOf(result: Anthropic.ToolResultBlockParam): string {
 }
 
 const refusalMessage = (reason: string) =>
-  reason === 'consent_required' ? 'Accept the current terms on your account page before using the AI shell' : 'This account may not use the AI shell';
+  reason === 'consent_required' ? 'Accept the current terms on the consent page of the sign-in service before using the AI shell' : 'This account may not use the AI shell';
 
 export function createChatRouter(deps: ChatDeps): Router {
   const router = Router();
