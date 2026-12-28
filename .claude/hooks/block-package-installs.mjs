@@ -39,10 +39,27 @@ export function npmCommand(word) {
 
 /**
  * Splits a Bash or PowerShell command into simple commands (arrays of words, quotes removed).
- * It understands both shells only as far as needed here: quotes, separators, comments,
+ * It understands both shells only as far as needed here: quotes, separators, comments, line continuations,
  * here-documents and here-strings. Backslashes outside quotes are kept so Windows paths survive.
+ *
+ * A line ending in a backslash (Bash) or in a space and a backtick (PowerShell) joins the next line. The other shell
+ * reads a new command there (`cd \` is complete in PowerShell), so the text after the break is split on its own too.
  */
 export function splitCommands(text) {
+  const breaks = [];
+  const commands = tokenize(text, breaks);
+  return commands.concat(breaks.flatMap((start) => tokenize(text.slice(start), [])));
+}
+
+// The length of a line continuation at `i` (the mark and the newline), or 0.
+function continuationAt(text, i) {
+  if (text[i] !== '\\' && !(text[i] === '`' && (text[i - 1] === ' ' || text[i - 1] === '\t'))) return 0;
+  if (text[i + 1] === '\n') return 2;
+  return text[i + 1] === '\r' && text[i + 2] === '\n' ? 3 : 0;
+}
+
+// One pass over the text; `breaks` collects where the line after an unquoted continuation starts.
+function tokenize(text, breaks) {
   const commands = [];
   let words = [];
   let word = '';
@@ -62,6 +79,14 @@ export function splitCommands(text) {
   while (i < text.length) {
     const ch = text[i];
     const next = text[i + 1];
+    const continued = continuationAt(text, i);
+    if (continued) {
+      // Bash joins the two lines with nothing between them; PowerShell's backtick ends the word.
+      if (ch === '`') endWord();
+      i += continued;
+      breaks.push(i);
+      continue;
+    }
     if (ch === '\n') {
       endCommand();
       i++;
@@ -87,6 +112,11 @@ export function splitCommands(text) {
     if (ch === '"') {
       i++;
       while (i < text.length && text[i] !== '"') {
+        const joined = text[i] === '\\' ? continuationAt(text, i) : 0;
+        if (joined) {
+          i += joined;
+          continue;
+        }
         if ((text[i] === '\\' && '"\\$`'.includes(text[i + 1] ?? '')) || (text[i] === '`' && i + 1 < text.length)) i++;
         word += text[i];
         i++;

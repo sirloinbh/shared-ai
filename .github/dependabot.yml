@@ -44,6 +44,7 @@ updates:
       default-days: 14
     ignore:
       - dependency-name: 'actions/checkout'
+      - dependency-name: 'actions/download-artifact'
       - dependency-name: 'actions/setup-node'
       - dependency-name: 'actions/upload-artifact'
       - dependency-name: 'dependabot/fetch-metadata'
