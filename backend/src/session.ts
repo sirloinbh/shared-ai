@@ -5,7 +5,11 @@
 /** `plan` is the plan shared-auth puts in the session (`free` when billing is down); null when it is not there. */
 export type SessionUser = { id: string; email: string | null; plan?: string | null };
 
-export type SessionResult = { status: 'ok'; user: SessionUser } | { status: 'none' } | { status: 'unavailable' };
+/** `refused`: signed in, but shared-auth says this user may not be served (403), with its reason. */
+export type SessionResult = { status: 'ok'; user: SessionUser } | { status: 'refused'; reason: string } | { status: 'none' } | { status: 'unavailable' };
+
+/** The name this service gives in its session checks, so shared-auth applies its gate (terms consent) to it. */
+const APP_NAME = 'ai';
 
 /** Cookies the auth service sets on the parent domain (Better Auth, cookie prefix "sirloinbh"). */
 const SESSION_COOKIES = ['sirloinbh.session_token', 'sirloinbh.session_data'];
@@ -46,7 +50,11 @@ export function createSessionCheck(options: SessionCheckOptions): SessionCheck {
     cache.delete(token);
     let body: { user?: { id?: unknown; email?: unknown } } | null;
     try {
-      const response = await doFetch(sessionUrl, { headers: { cookie: cookies }, signal: AbortSignal.timeout(timeoutMs) });
+      const response = await doFetch(sessionUrl, { headers: { cookie: cookies, 'x-sirloinbh-app': APP_NAME }, signal: AbortSignal.timeout(timeoutMs) });
+      if (response.status === 403) {
+        const refusal = (await response.json().catch(() => null)) as { error?: unknown } | null;
+        return { status: 'refused', reason: typeof refusal?.error === 'string' ? refusal.error : 'refused' };
+      }
       if (!response.ok) return { status: 'unavailable' };
       body = (await response.json()) as typeof body;
     } catch {
