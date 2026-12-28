@@ -23,7 +23,7 @@ await hub.start(config.refreshMs);
 
 // The AI shell needs the sign-in service to know who asks; without AUTH_INTERNAL_URL /api/chat is not served.
 const caller = config.anthropicApiKey
-  ? new ClaudeCaller({ client: new Anthropic({ apiKey: config.anthropicApiKey }), db: pool, monthlyTokenLimit: config.monthlyTokenLimit, credit: config.credit, userMonthlyTokenLimit: config.userMonthlyTokenLimit, unlimitedUserIds: [config.owner] })
+  ? new ClaudeCaller({ client: new Anthropic({ apiKey: config.anthropicApiKey }), db: pool, monthlyTokenLimit: config.monthlyTokenLimit, credit: config.credit, userMonthlyTokenLimit: config.userMonthlyTokenLimit, callerMonthlyTokenLimit: config.callerMonthlyTokenLimit, unlimitedUserIds: [config.owner] })
   : undefined;
 const chat = config.authUrl
   ? { session: createSessionCheck({ authUrl: config.authUrl }), store: new ChatStore(pool), caller, hub, owner: config.owner, openToUsers: config.openToUsers, userMonthlyTokenLimit: config.userMonthlyTokenLimit, planTokenLimits: config.planTokenLimits, db: pool, model: config.model, rootDomain: config.rootDomain, events }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
@@ -26,6 +26,7 @@ const BODY = { messages: [{ role: 'user', content: 'hi' }], context: { app: 'wor
 
 function memoryDb(): Db {
   const conversations = new Map<string, { owner: string; messages: unknown }>();
+  const usage: unknown[][] = [];
   return {
     query: async <R>(text: string, values: unknown[] = []) => {
       if (/insert into chat_conversations/.test(text)) {
@@ -37,7 +38,9 @@ function memoryDb(): Db {
         return { rows: (row && row.owner === values[1] ? [{ messages: row.messages }] : []) as R[] };
       }
       if (/update chat_conversations/.test(text)) return { rows: [] as R[] };
-      if (/insert into ai_usage/.test(text)) return { rows: [] as R[] };
+      if (/insert into ai_usage/.test(text)) return (usage.push(values), { rows: [] as R[] });
+      // values: input tokens at 4, output at 5, client at 13.
+      if (/where client = \$1/.test(text)) return { rows: [{ total: String(usage.filter((r) => r[13] === values[0]).reduce((n, r) => n + Number(r[4]) + Number(r[5]), 0)) }] as R[] };
       if (/sum\(input_tokens/.test(text)) return { rows: [{ total: '0' }] as R[] };
       throw new Error(`unexpected query: ${text}`);
     },
@@ -49,7 +52,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; callerLimit?: number; maxConcurrent?: number; hold?: Promise<void>; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -62,6 +65,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
     messages: {
       create: async (params) => {
         requests.push(structuredClone(params));
+        await options.hold;
         const next = answers.shift();
         if (!next) throw new Error('no scripted answer left');
         return next;
@@ -76,7 +80,8 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
       callers: parseServiceCallers(options.callers ?? `dev-career-portfolio:${TOKEN}`),
       hub,
       store: new ChatStore(db),
-      caller: new ClaudeCaller({ client, db, monthlyTokenLimit: 1000, log: () => {} }),
+      caller: new ClaudeCaller({ client, db, monthlyTokenLimit: 1000, callerMonthlyTokenLimit: options.callerLimit, log: () => {} }),
+      callerMaxConcurrent: options.maxConcurrent,
       owner: OWNER,
       openToUsers: options.openToUsers,
       model: 'claude-opus-5-5',
@@ -86,7 +91,8 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
       latestPeriodReview: options.latestPeriodReview,
       insightsSince: options.insightsSince,
       events: options.events,
-      newId: () => '11111111-1111-4111-8111-111111111111',
+      // The same ID each time, unless turns run side by side.
+      newId: options.maxConcurrent ? randomUUID : () => '11111111-1111-4111-8111-111111111111',
       log: (line) => logs.push(line),
     },
   }).listen(0, '127.0.0.1');
@@ -95,6 +101,7 @@ async function setup(options: { callers?: string; answers?: Anthropic.Message[];
   const post = (path: string, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${TOKEN}` }) =>
     fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   return {
+    db,
     app,
     requests,
     logs,
@@ -472,6 +479,39 @@ test('once open to users, a call is signed for the user it names, in chat too', 
     const conversationId = '11111111-1111-4111-8111-111111111111';
     assert.equal((await s.post('/api/service/chat', { ...BODY, conversationId, actingUser: OWNER })).status, 404);
   } finally {
+    await s.close();
+  }
+});
+
+test('a service caller over its monthly cap is refused, and another caller is not', async () => {
+  const s = await setup({ callers: `dev-career-portfolio:${TOKEN},b-app:${OTHER}`, callerLimit: 2, answers: [message([text('One.')]), message([text('Two.')])] });
+  try {
+    assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"done"/);
+    const over = await (await s.post('/api/service/chat', BODY)).text();
+    assert.match(over, /"type":"limit","scope":"caller"/);
+    assert.equal(s.requests.length, 1);
+    assert.match(await (await s.post('/api/service/chat', BODY, { authorization: `Bearer ${OTHER}` })).text(), /"type":"done"/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('one caller may run only so many chat turns at once', async () => {
+  let release: () => void = () => {};
+  const hold = new Promise<void>((r) => (release = r));
+  const s = await setup({ callers: `dev-career-portfolio:${TOKEN},b-app:${OTHER}`, maxConcurrent: 1, hold, answers: [message([text('One.')]), message([text('Two.')]), message([text('Three.')])] });
+  try {
+    const first = await s.post('/api/service/chat', BODY);
+    const over = await s.post('/api/service/chat', BODY);
+    assert.equal(over.status, 429);
+    assert.equal(over.headers.get('retry-after'), '10');
+    const other = await s.post('/api/service/chat', BODY, { authorization: `Bearer ${OTHER}` });
+    assert.equal(other.status, 200);
+    release();
+    await Promise.all([first.text(), other.text()]);
+    assert.equal((await s.post('/api/service/chat', BODY)).status, 200, 'the finished turn no longer counts');
+  } finally {
+    release();
     await s.close();
   }
 });

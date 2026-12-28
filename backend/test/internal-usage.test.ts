@@ -14,6 +14,7 @@ async function start(withToken = true, credit?: { budgetUsd: number; cycleDay: n
     query: async <R>(text: string, values: unknown[] = []) => {
       queries.push({ text, values });
       if (/group by model/.test(text)) return { rows: [{ model: 'claude-opus-5-5', input: '1000000', output: '500000', cache_read: '0', cache_write: '0' }] as R[] };
+      if (/group by client/.test(text)) return { rows: [{ client: 'service:dev-career-portfolio', total: '700' }] as R[] };
       return { rows: [{ user_id: 'u2', total: '900' }, { user_id: 'u1', total: '120' }] as R[] };
     },
   };
@@ -28,7 +29,7 @@ test('the month and each user\'s tokens are answered to the right token', async 
   try {
     const res = await fetch(`${s.base}/api/internal/usage`, { headers: { authorization: `Bearer ${TOKEN}` } });
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { month: '2026-12', users: [{ userId: 'u2', tokens: 900 }, { userId: 'u1', tokens: 120 }], credit: null });
+    assert.deepEqual(await res.json(), { month: '2026-12', users: [{ userId: 'u2', tokens: 900 }, { userId: 'u1', tokens: 120 }], clients: [{ client: 'service:dev-career-portfolio', tokens: 700 }], credit: null });
     assert.deepEqual(s.queries[0]!.values, [new Date('2026-12-01T00:00:00Z')]);
   } finally {
     s.close();

@@ -62,6 +62,8 @@ export type ServerConfig = HubConfig & {
   credit: CreditCycle | undefined;
   /** Tokens one user may use per month (AI_USER_MONTHLY_TOKEN_LIMIT); the owner is exempt. */
   userMonthlyTokenLimit: number;
+  /** Tokens each service caller may use per month on /api/service/chat (AI_SERVICE_CALLER_MONTHLY_TOKEN_LIMIT). */
+  callerMonthlyTokenLimit: number;
   /** Tokens per month by plan (AI_PLAN_TOKEN_LIMITS=`free:200000,plus:1000000`); a plan not listed gets `userMonthlyTokenLimit` (#34). */
   planTokenLimits: Record<string, number>;
   /** Every signed-in user may use the AI shell (AI_OPEN_TO_USERS=true). Default: only the owner. */
@@ -101,6 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     monthlyTokenLimit: positiveInt(env, 'AI_MONTHLY_TOKEN_LIMIT'),
     credit: creditCycle(env),
     userMonthlyTokenLimit: positiveInt(env, 'AI_USER_MONTHLY_TOKEN_LIMIT', 200_000),
+    callerMonthlyTokenLimit: positiveInt(env, 'AI_SERVICE_CALLER_MONTHLY_TOKEN_LIMIT', 500_000),
     planTokenLimits: parsePlanLimits(env.AI_PLAN_TOKEN_LIMITS),
     openToUsers: env.AI_OPEN_TO_USERS?.trim().toLowerCase() === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || undefined,
