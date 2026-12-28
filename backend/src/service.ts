@@ -42,8 +42,8 @@ export type ServiceDeps = {
   latestReview?: () => Promise<WeeklyReview | undefined>;
   /** The latest daily or monthly review (period-review.ts); left out, /service/review answers 404 for those periods. */
   latestPeriodReview?: (period: StoredPeriod) => Promise<PeriodReview | undefined>;
-  /** Insights created after a time (insights.ts); left out, /service/insights answers 404. */
-  insightsSince?: (since: Date) => Promise<Insight[]>;
+  /** Insights created after a time (insights.ts), of `apps` only when given; left out, /service/insights answers 404. */
+  insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>;
   keepAliveMs?: number;
   /** Requests per minute per client address, token or not (default 120). */
   requestsPerMinute?: number;
@@ -174,6 +174,15 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     }
   });
 
+  // A review is written from every app's data, so a caller limited to some apps gets none.
+  router.use(['/service/weekly-review', '/service/review'], (req, res, next) => {
+    const caller = res.locals.caller as ServiceCaller;
+    if (caller.apps === null) return next();
+    note(caller.name, req.baseUrl.split('/').pop()!, 403);
+    deps.events?.hit('tool_call.refused', caller.name, 'review:not_available');
+    res.status(403).json({ error: 'Reviews are not available to this caller' });
+  });
+
   router.post('/service/weekly-review', async (_req: Request, res: Response) => {
     const caller = res.locals.caller as ServiceCaller;
     if (!deps.latestReview) {
@@ -215,7 +224,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     const since = typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(raw) ? new Date(raw) : undefined;
     if (!since || Number.isNaN(since.getTime())) return void (note(caller.name, 'insights', 400), res.status(400).json({ error: 'since must be an ISO time in UTC' }));
     try {
-      const insights = await deps.insightsSince(since);
+      const insights = await deps.insightsSince(since, caller.apps);
       note(caller.name, 'insights', 200);
       return void res.json({ insights });
     } catch {

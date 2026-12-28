@@ -110,12 +110,12 @@ export async function runInsight(deps: InsightDeps, job: InsightJob, now = new D
 
 const MAX_INSIGHTS = 100;
 
-/** Insights created after `since` (oldest first, at most 100), for home to store and send. */
-export async function insightsSince(db: Db, since: Date): Promise<Insight[]> {
+/** Insights created after `since` (oldest first, at most 100), of `apps` only unless null, for home to store and send. */
+export async function insightsSince(db: Db, since: Date, apps: readonly string[] | null): Promise<Insight[]> {
   const { rows } = await db.query<{ job: string; app: string; period: Period; period_start: string; period_end: string; title: string; body: string; model: string; created_at: Date | string }>(
     `select job, app, period, to_char(period_start, 'YYYY-MM-DD') as period_start, to_char(period_end, 'YYYY-MM-DD') as period_end, title, body, model, created_at
-       from insights where created_at > $1 order by created_at limit ${MAX_INSIGHTS}`,
-    [since],
+       from insights where created_at > $1 and ($2::text[] is null or app = any($2)) order by created_at limit ${MAX_INSIGHTS}`,
+    [since, apps],
   );
   return rows.map((r) => ({ job: r.job, app: r.app, period: r.period, start: r.period_start, end: r.period_end, title: r.title, body: r.body, model: r.model, createdAt: new Date(r.created_at).toISOString() }));
 }

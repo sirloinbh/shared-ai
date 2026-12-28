@@ -49,7 +49,7 @@ function fakeDb(now: () => Date = () => new Date('2026-12-27T11:31:00Z')) {
         const since = values[0] as Date;
         return {
           rows: rows
-            .filter((r) => r.created > since)
+            .filter((r) => r.created > since && (values[1] === null || (values[1] as string[]).includes(r.app!)))
             .map((r) => ({ job: r.job, app: r.app, period: r.period, period_start: r.start, period_end: r.end, title: r.title, body: r.body, model: r.model, created_at: r.created })) as R[],
         };
       }
@@ -107,7 +107,7 @@ test('a job sees only its own app read tools, stores one insight, and does not r
     assert.equal(s.app.state.calls.find((c) => c.tool === 'list_workouts')?.caller.client, 'insights');
     assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'exists');
     assert.equal(s.requests.length, 2);
-    const [insight] = await insightsSince(s.store.db, new Date('2026-12-27T00:00:00Z'));
+    const [insight] = await insightsSince(s.store.db, new Date('2026-12-27T00:00:00Z'), null);
     assert.deepEqual(insight, {
       job: 'workout-memo-weekly',
       app: 'workout-memo',
@@ -119,7 +119,7 @@ test('a job sees only its own app read tools, stores one insight, and does not r
       model: 'claude-opus-5-5',
       createdAt: '2026-12-27T11:31:00.000Z',
     });
-    assert.deepEqual(await insightsSince(s.store.db, new Date('2026-12-27T11:31:00Z')), []);
+    assert.deepEqual(await insightsSince(s.store.db, new Date('2026-12-27T11:31:00Z'), null), []);
   } finally {
     await s.close();
   }
@@ -159,4 +159,13 @@ test('the migration keys insights by job and start date and indexes the creation
   const sql = MIGRATIONS.find((m) => m.id === '006_insights')?.sql ?? '';
   assert.match(sql, /primary key \(job, period_start\)/);
   assert.match(sql, /create index insights_created on insights \(created_at\)/);
+});
+
+test('the insight read filters by app in SQL, so the limit counts only the rows the caller may see', async () => {
+  const queries: { sql: string; values: unknown[] | undefined }[] = [];
+  const db: Parameters<typeof insightsSince>[0] = { query: async <R>(sql: string, values?: unknown[]) => (queries.push({ sql, values }), { rows: [] as R[] }) };
+  const since = new Date('2026-12-27T00:00:00Z');
+  await insightsSince(db, since, ['workout-memo']);
+  assert.match(queries[0]!.sql, /app = any\(\$2\)\) order by created_at limit 100/);
+  assert.deepEqual(queries[0]!.values, [since, ['workout-memo']]);
 });

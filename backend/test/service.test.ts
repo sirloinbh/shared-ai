@@ -49,7 +49,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
+async function setup(options: { callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -373,6 +373,29 @@ test('POST /api/service/insights answers the insights after a time and checks it
     assert.equal((await none.post('/api/service/insights', { since: '2026-12-27T00:00:00Z' })).status, 404);
   } finally {
     await none.close();
+  }
+});
+
+test('a caller limited to one app gets only that app\'s insights and no reviews', async () => {
+  const insight = (app: string): Insight => ({ job: `${app}-weekly`, app, period: 'week', start: '2026-12-21', end: '2026-12-27', title: 'T', body: 'B', model: 'claude-opus-5-5', createdAt: '2026-12-27T11:31:00.000Z' });
+  const asked: (readonly string[] | null)[] = [];
+  let reviewReads = 0;
+  const read = async () => (reviewReads++, undefined);
+  const s = await setup({
+    callers: `dev-career-portfolio:${TOKEN}:workout-memo`,
+    latestReview: read,
+    latestPeriodReview: read,
+    insightsSince: async (_since, apps) => (asked.push(apps), [insight('workout-memo'), insight('money-ledger')].filter((i) => apps === null || apps.includes(i.app))),
+  });
+  try {
+    const res = await s.post('/api/service/insights', { since: '2026-12-27T00:00:00.000Z' });
+    assert.deepEqual(((await res.json()) as { insights: Insight[] }).insights.map((i) => i.app), ['workout-memo']);
+    assert.deepEqual(asked, [['workout-memo']]);
+    assert.equal((await s.post('/api/service/weekly-review', {})).status, 403);
+    for (const period of ['day', 'week', 'month']) assert.equal((await s.post('/api/service/review', { period })).status, 403, period);
+    assert.equal(reviewReads, 0);
+  } finally {
+    await s.close();
   }
 });
 
