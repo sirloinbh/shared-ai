@@ -13,7 +13,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { summaryOf, textOf, todayInSeoul } from './chat.js';
+import { sendRefusal, summaryOf, textOf, todayInSeoul } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
@@ -68,6 +68,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
     if (result.status === 'ok' && result.user.id === deps.owner) return result.user.id;
     if (result.status === 'unavailable') res.status(503).json({ error: 'The sign-in service does not answer' });
     else if (result.status === 'none') res.status(401).json({ error: 'Sign in first' });
+    else if (result.status === 'refused') sendRefusal(res, result.reason);
     else res.status(403).json({ error: 'This account may not use quick capture' });
     return null;
   }

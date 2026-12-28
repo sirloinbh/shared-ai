@@ -8,6 +8,7 @@
 import { type Request, Router } from 'express';
 import { z } from 'zod';
 
+import { sendRefusal } from './chat.js';
 import type { HubTool, ToolHub } from './hub.js';
 import type { SessionCheck } from './session.js';
 
@@ -51,7 +52,8 @@ export function createTodayRouter(deps: TodayDeps): Router {
     const result = await deps.session(req.headers.cookie);
     if (result.status === 'unavailable') return void res.status(503).json({ error: 'The sign-in service does not answer' });
     if (result.status === 'none') return void res.status(401).json({ error: 'Sign in first' });
-    if (result.status !== 'ok' || result.user.id !== deps.owner) return void res.status(403).json({ error: 'This account may not use the AI shell' });
+    if (result.status === 'refused') return void sendRefusal(res, result.reason);
+    if (result.user.id !== deps.owner) return void res.status(403).json({ error: 'This account may not use the AI shell' });
     res.json({ cards: await collectCards(deps.hub) });
   });
   return router;
