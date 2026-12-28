@@ -5,7 +5,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { type Request, Router } from 'express';
 
-import { textOf } from './chat.js';
+import { sendRefusal, textOf } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { Db } from './db.js';
 import type { SessionCheck } from './session.js';
@@ -143,7 +143,8 @@ export function createReviewRouter(deps: ReviewRouteDeps): Router {
     const result = await deps.session(req.headers.cookie);
     if (result.status === 'unavailable') return void res.status(503).json({ error: 'The sign-in service does not answer' });
     if (result.status === 'none') return void res.status(401).json({ error: 'Sign in first' });
-    if (result.status !== 'ok' || result.user.id !== deps.owner) return void res.status(403).json({ error: 'This account may not use the AI shell' });
+    if (result.status === 'refused') return void sendRefusal(res, result.reason);
+    if (result.user.id !== deps.owner) return void res.status(403).json({ error: 'This account may not use the AI shell' });
     res.json({ review: (await latestReview(deps.db)) ?? null });
   });
   return router;

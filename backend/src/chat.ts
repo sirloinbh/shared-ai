@@ -109,8 +109,21 @@ export function summaryOf(result: Anthropic.ToolResultBlockParam): string {
   return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text;
 }
 
-const refusalMessage = (reason: string) =>
-  reason === 'consent_required' ? 'Accept the current terms on the consent page of the sign-in service before using the AI shell' : 'This account may not use the AI shell';
+/**
+ * The 403 for a session that shared-auth refuses. For missing consent it says where the consent page of the sign-in
+ * service is: in `error` (the shell shows that text) and, with the way back to the app, in `consentUrl`. The guard on
+ * /api/chat puts the root domain and the calling origin in `res.locals`.
+ */
+export function sendRefusal(res: Response, reason: string): void {
+  if (reason !== 'consent_required') return void res.status(403).json({ error: 'This account may not use the AI shell' });
+  const { rootDomain, origin } = res.locals as { rootDomain?: string; origin?: string };
+  const page = rootDomain ? `https://auth.${rootDomain}/consent` : undefined;
+  res.status(403).json({
+    error: page ? `Accept the current terms before using the AI shell: ${page}` : 'Accept the current terms on the consent page of the sign-in service before using the AI shell',
+    code: reason,
+    ...(page ? { consentUrl: origin ? `${page}?returnTo=${encodeURIComponent(origin)}` : page } : {}),
+  });
+}
 
 export function createChatRouter(deps: ChatDeps): Router {
   const router = Router();
@@ -141,6 +154,7 @@ export function createChatRouter(deps: ChatDeps): Router {
     const origin = req.headers.origin;
     const allowed = allowedOrigin(origin, deps.rootDomain);
     if (origin && !allowed) return void res.status(403).json({ error: 'This origin may not use the AI service' });
+    Object.assign(res.locals, { rootDomain: deps.rootDomain, origin: allowed ?? undefined });
     if (allowed) {
       res.set({ 'Access-Control-Allow-Origin': allowed, 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' });
       if (req.method === 'OPTIONS') {
@@ -161,7 +175,7 @@ export function createChatRouter(deps: ChatDeps): Router {
     if (result.status === 'ok' && (result.user.id === deps.owner || deps.openToUsers === true)) return result.user;
     if (result.status === 'unavailable') res.status(503).json({ error: 'The sign-in service does not answer' });
     else if (result.status === 'none') res.status(401).json({ error: 'Sign in first' });
-    else if (result.status === 'refused') res.status(403).json({ error: refusalMessage(result.reason) });
+    else if (result.status === 'refused') sendRefusal(res, result.reason);
     else {
       if (result.status === 'ok') deps.events?.hit('tool_call.refused', 'chat_account', 'not_allowed');
       res.status(403).json({ error: 'This account may not use the AI shell' });
@@ -176,7 +190,7 @@ export function createChatRouter(deps: ChatDeps): Router {
     const result = await deps.session(req.headers.cookie);
     if (result.status === 'unavailable') return void res.status(503).json({ error: 'The sign-in service does not answer' });
     if (result.status === 'none') return void res.status(401).json({ error: 'Sign in first' });
-    if (result.status === 'refused') return void res.status(403).json({ error: refusalMessage(result.reason) });
+    if (result.status === 'refused') return void sendRefusal(res, result.reason);
     const now = (deps.now ?? (() => new Date()))();
     const limit = limitFor(result.user);
     const unlimited = result.user.id === deps.owner || limit === undefined;

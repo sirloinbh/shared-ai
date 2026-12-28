@@ -572,10 +572,36 @@ test('the session check names the app, and a consent refusal is told apart from 
   try {
     const res = await fetch(`${s.base}/api/chat`, { method: 'POST', headers: HEADERS, body: JSON.stringify(BODY) });
     assert.equal(res.status, 403);
-    assert.match(((await res.json()) as { error: string }).error, /terms/);
+    assert.deepEqual(await res.json(), {
+      error: 'Accept the current terms before using the AI shell: https://auth.daysofme.com/consent',
+      code: 'consent_required',
+      consentUrl: `https://auth.daysofme.com/consent?returnTo=${encodeURIComponent(ORIGIN)}`,
+    });
     assert.equal((await fetch(`${s.base}/api/chat/usage`, { headers: { origin: ORIGIN, cookie: HEADERS.cookie } })).status, 403);
     assert.equal(s.requests.length, 0);
   } finally {
     await s.close();
+  }
+});
+
+test('quick capture, today and the weekly review lead to the consent page too', async () => {
+  const session: SessionCheck = async () => ({ status: 'refused', reason: 'consent_required' });
+  const pair = generateKeyPairSync('ed25519');
+  const hub = new ToolHub({ apps: [], signer: createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()), owner: OWNER, log: () => {} });
+  const { db } = fakeDb();
+  const chat: ChatDeps = { session, store: new ChatStore(db), caller: undefined, hub, owner: OWNER, model: 'claude-opus-5-5', rootDomain: 'daysofme.com' };
+  const app = createApp({ ping: async () => {}, apps: () => [], chat, capture: { session, caller: undefined, hub, owner: OWNER, model: chat.model }, today: { session, hub, owner: OWNER }, review: { session, db, owner: OWNER } });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    for (const path of ['/api/chat/capture', '/api/chat/capture/confirm', '/api/chat/today', '/api/chat/weekly-review', '/api/chat/confirm']) {
+      const res = await fetch(`${base}${path}`, { method: 'POST', headers: HEADERS, body: '{}' });
+      assert.equal(res.status, 403, path);
+      assert.equal(((await res.json()) as { code?: string }).code, 'consent_required', path);
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
   }
 });
