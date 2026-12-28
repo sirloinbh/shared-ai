@@ -301,22 +301,23 @@ function frontendFiles(root) {
 }
 
 /**
- * Warnings for the workflow files of a repo, its own ones included (#1782): every action from outside the repo is pinned
+ * Problems of the workflow files of a repo, its own ones included (#1782): every action from outside the repo is pinned
  * to a full commit SHA (a container image to a digest), and the file declares top-level permissions.
  * The central repo's own reusable workflows are pinned by sync. workflows: [{ file, text }].
  */
 export function checkWorkflowPins(workflows) {
-  const warnings = [];
+  const problems = [];
+  const report = (path, message) => problems.push({ group: 'workflow', path, message: `${message} (#1782).` });
   for (const { file, text } of workflows) {
     for (const [i, line] of text.split(/\r?\n/).entries()) {
       const ref = /^\s*(?:-\s+)?uses:\s*['"]?([^\s'"#]+)/.exec(line)?.[1];
       if (!ref || ref.startsWith('./') || ref.startsWith(`${CENTRAL}/`)) continue;
       const pinned = ref.startsWith('docker://') ? /@sha256:[0-9a-f]{64}$/.test(ref) : /@[0-9a-f]{40}$/.test(ref);
-      if (!pinned) warnings.push(`${file}:${i + 1}: ${ref} is not pinned to a full commit SHA, so a moved tag changes what runs. Use the SHA from versions.json "actions" in project-standards, with the version as a comment (#1782).`);
+      if (!pinned) report(`${file}:${i + 1}`, `${ref} is not pinned to a full commit SHA, so a moved tag changes what runs. Use the SHA from versions.json "actions" in project-standards, with the version as a comment`);
     }
-    if (!/^permissions:/m.test(text)) warnings.push(`${file}: top-level permissions are missing, so the workflow token gets the repo's default scopes. Add \`permissions:\` with the least it needs (#1782).`);
+    if (!/^permissions:/m.test(text)) report(file, "top-level permissions are missing, so the workflow token gets the repo's default scopes. Add `permissions:` with the least it needs");
   }
-  return warnings;
+  return problems;
 }
 
 function workflowSources(root) {
@@ -394,7 +395,7 @@ export function runCheck(root) {
     for (const message of ssmProblems(parseEnvExample(envExample), manifest.project)) problems.push({ group: 'SSM key', path: '.env.example', message });
   }
   if (envExample !== null && manifest.service) warnings.push(...ssmServiceWarnings(parseEnvExample(envExample), manifest.service));
-  warnings.push(...checkWorkflowPins(workflowSources(root)));
+  problems.push(...checkWorkflowPins(workflowSources(root)));
   const backend = apiSources(root);
   warnings.push(...checkApi(backend));
   warnings.push(...checkAdoption(backend, manifest.files));
