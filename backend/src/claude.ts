@@ -6,7 +6,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import type { Db } from './db.js';
 import { type CreditCycle, cycleBounds, spentSince } from './pace.js';
-import { monthTokens, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
+import { clientMonthTokens, monthTokens, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
 
 /** The one SDK method this service uses, so a fake can stand in for the client in tests. */
 export type MessagesClient = {
@@ -19,6 +19,8 @@ export type RequestContext = {
   app?: string | null;
   page?: string | null;
   userId?: string | null;
+  /** `ai-shell` or `service:<caller>`. A service caller also has its own monthly cap. */
+  client?: string | null;
   /** This user's monthly token cap, for example from their plan (#34). Unset: the caller's default. */
   userTokenLimit?: number | undefined;
 };
@@ -26,10 +28,16 @@ export type RequestContext = {
 export class BudgetExceededError extends Error {
   readonly used: number;
   readonly limit: number;
-  /** `service`: the shared monthly budget is used up. `user`: this user's own monthly limit is reached (#77). */
-  readonly scope: 'service' | 'user';
-  constructor(used: number, limit: number, scope: 'service' | 'user' = 'service') {
-    super(scope === 'user' ? 'Monthly limit reached: your AI token limit for this month is used up' : 'Monthly limit reached: the AI token budget for this month is used up');
+  /** `service`: the shared monthly budget is used up. `user`: this user's own monthly limit is reached (#77). `caller`: a service caller's (#134). */
+  readonly scope: 'service' | 'user' | 'caller';
+  constructor(used: number, limit: number, scope: 'service' | 'user' | 'caller' = 'service') {
+    super(
+      scope === 'user'
+        ? 'Monthly limit reached: your AI token limit for this month is used up'
+        : scope === 'caller'
+          ? "Monthly limit reached: this caller's AI token limit for this month is used up"
+          : 'Monthly limit reached: the AI token budget for this month is used up',
+    );
     this.used = used;
     this.limit = limit;
     this.scope = scope;
@@ -38,7 +46,7 @@ export class BudgetExceededError extends Error {
 
 /** A short code for the usage row; never the message, which can quote the request. */
 export function errorCode(err: unknown): string {
-  if (err instanceof BudgetExceededError) return err.scope === 'user' ? 'user_budget' : 'budget';
+  if (err instanceof BudgetExceededError) return err.scope === 'service' ? 'budget' : `${err.scope}_budget`;
   if (err instanceof Anthropic.APIConnectionTimeoutError) return 'timeout';
   if (err instanceof Anthropic.APIConnectionError) return 'connection';
   if (err instanceof Anthropic.APIError) return err.status ? `http_${err.status}` : 'api';
@@ -57,6 +65,8 @@ export type ClaudeCallerOptions = {
   credit?: CreditCycle | undefined;
   /** AI_USER_MONTHLY_TOKEN_LIMIT: tokens one user may use per month. Unset: no per-user limit. */
   userMonthlyTokenLimit?: number | undefined;
+  /** AI_SERVICE_CALLER_MONTHLY_TOKEN_LIMIT: tokens each service caller may use per month. Unset: no per-caller limit. */
+  callerMonthlyTokenLimit?: number | undefined;
   /** Users the per-user limit does not apply to (the owner); the shared budget still does. */
   unlimitedUserIds?: readonly string[];
   now?: () => Date;
@@ -64,10 +74,10 @@ export type ClaudeCallerOptions = {
 };
 
 export class ClaudeCaller {
-  private readonly options: Required<Omit<ClaudeCallerOptions, 'userMonthlyTokenLimit' | 'credit'>> & Pick<ClaudeCallerOptions, 'userMonthlyTokenLimit' | 'credit'>;
+  private readonly options: Required<Omit<ClaudeCallerOptions, 'userMonthlyTokenLimit' | 'callerMonthlyTokenLimit' | 'credit'>> & Pick<ClaudeCallerOptions, 'userMonthlyTokenLimit' | 'callerMonthlyTokenLimit' | 'credit'>;
 
   constructor(options: ClaudeCallerOptions) {
-    this.options = { now: () => new Date(), log: (line) => console.error(line), userMonthlyTokenLimit: undefined, credit: undefined, unlimitedUserIds: [], ...options };
+    this.options = { now: () => new Date(), log: (line) => console.error(line), userMonthlyTokenLimit: undefined, callerMonthlyTokenLimit: undefined, credit: undefined, unlimitedUserIds: [], ...options };
   }
 
   /**
@@ -75,7 +85,7 @@ export class ClaudeCaller {
    * else this month's tokens. It is a soft cap: the request that crosses it still finishes, and requests running at the
    * same time are each checked on their own.
    */
-  async checkBudget(userId?: string | null, userTokenLimit?: number): Promise<void> {
+  async checkBudget(userId?: string | null, userTokenLimit?: number, client?: string | null): Promise<void> {
     const now = this.options.now();
     const { credit } = this.options;
     if (credit) {
@@ -85,6 +95,11 @@ export class ClaudeCaller {
       const used = await monthTokens(this.options.db, now);
       if (used >= this.options.monthlyTokenLimit) throw new BudgetExceededError(used, this.options.monthlyTokenLimit);
     }
+    const { callerMonthlyTokenLimit } = this.options;
+    if (client?.startsWith('service:') && callerMonthlyTokenLimit !== undefined) {
+      const spent = await clientMonthTokens(this.options.db, client, now);
+      if (spent >= callerMonthlyTokenLimit) throw new BudgetExceededError(spent, callerMonthlyTokenLimit, 'caller');
+    }
     const userMonthlyTokenLimit = userTokenLimit ?? this.options.userMonthlyTokenLimit;
     if (!userId || userMonthlyTokenLimit === undefined || this.options.unlimitedUserIds.includes(userId)) return;
     const own = await userMonthTokens(this.options.db, userId, now);
@@ -93,9 +108,9 @@ export class ClaudeCaller {
 
   /** One Claude request: budget check, the call, and its usage row. */
   async create(params: Anthropic.MessageCreateParamsNonStreaming, context: RequestContext = {}): Promise<Anthropic.Message> {
-    await this.checkBudget(context.userId, context.userTokenLimit);
+    await this.checkBudget(context.userId, context.userTokenLimit, context.client);
     const started = Date.now();
-    const base = { conversationId: context.conversationId ?? null, userId: context.userId ?? null, app: context.app ?? null, page: context.page ?? null };
+    const base = { conversationId: context.conversationId ?? null, userId: context.userId ?? null, client: context.client ?? null, app: context.app ?? null, page: context.page ?? null };
     let message: Anthropic.Message;
     try {
       message = await this.options.client.messages.create(params);

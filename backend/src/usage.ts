@@ -6,6 +6,8 @@ export type UsageRow = {
   conversationId: string | null;
   /** The signed-in user the request was for (shared sign-in ID); null for service callers and the weekly review. */
   userId: string | null;
+  /** Who sent the request: `ai-shell`, `service:<caller>`, or null for the scheduled reviews. */
+  client: string | null;
   app: string | null;
   page: string | null;
   model: string;
@@ -22,8 +24,8 @@ export type UsageRow = {
 export async function recordUsage(db: Db, row: UsageRow): Promise<void> {
   await db.query(
     `insert into ai_usage (conversation_id, app, page, model, input_tokens, output_tokens, cache_read_tokens,
-       cache_write_tokens, latency_ms, stop_reason, tool_calls, error_code, user_id)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+       cache_write_tokens, latency_ms, stop_reason, tool_calls, error_code, user_id, client)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [
       row.conversationId,
       row.app,
@@ -38,6 +40,7 @@ export async function recordUsage(db: Db, row: UsageRow): Promise<void> {
       row.toolCalls,
       row.errorCode,
       row.userId,
+      row.client,
     ],
   );
 }
@@ -63,6 +66,16 @@ export async function userMonthTokens(db: Db, userId: string, now: Date): Promis
     `select sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens)::text as total
        from ai_usage where user_id = $1 and created_at >= $2`,
     [userId, monthStart(now)],
+  );
+  return Number(rows[0]?.total ?? 0);
+}
+
+/** One service caller's tokens this month. */
+export async function clientMonthTokens(db: Db, client: string, now: Date): Promise<number> {
+  const { rows } = await db.query<{ total: string | null }>(
+    `select sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens)::text as total
+       from ai_usage where client = $1 and created_at >= $2`,
+    [client, monthStart(now)],
   );
   return Number(rows[0]?.total ?? 0);
 }

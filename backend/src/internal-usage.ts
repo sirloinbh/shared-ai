@@ -1,5 +1,5 @@
 // An internal read of the month's AI usage per user, for the admin console (project-standards epic #1588, shared-security#13).
-// GET /api/internal/usage answers {month, users: [{userId, tokens}], credit} (credit: the pace of ADR-0036, or null) (largest first, at most 1000, rows without a user left out)
+// GET /api/internal/usage answers {month, users: [{userId, tokens}], clients: [{client, tokens}], credit} (credit: the pace of ADR-0036, or null) (largest first, at most 1000, rows without a user left out)
 // to a caller that sends AI_USAGE_TOKEN as a bearer token. It is for the Docker network only: a request that carries Origin
 // (a browser) or X-Forwarded-For (it came through the server proxy) is refused, so the public address never serves it.
 // Without AI_USAGE_TOKEN the route does not exist (404).
@@ -46,12 +46,18 @@ export function createInternalUsageRouter(deps: InternalUsageDeps): Router {
            from ai_usage where user_id is not null and created_at >= $1 group by user_id order by sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) desc limit ${MAX_USERS}`,
         [start],
       );
+      // What each service caller and the AI shell spent; a scheduled review has no client.
+      const { rows: clients } = await deps.db.query<{ client: string; total: string }>(
+        `select client, sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens)::text as total
+           from ai_usage where client is not null and created_at >= $1 group by client order by sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) desc limit ${MAX_USERS}`,
+        [start],
+      );
       const pace = deps.credit ? await currentPace(deps.db, deps.credit, at) : undefined;
       const cents = (usd: number) => Math.round(usd * 100) / 100;
       const credit = pace
         ? { cycleStart: pace.start.toISOString(), cycleEnd: pace.end.toISOString(), budgetUsd: pace.budgetUsd, spentUsd: cents(pace.spentUsd), targetUsd: cents(pace.targetUsd), dailyTargetUsd: cents(pace.dailyTargetUsd), level: pace.level }
         : null;
-      res.json({ month: start.toISOString().slice(0, 7), users: rows.map((r) => ({ userId: r.user_id, tokens: Number(r.total) })), credit });
+      res.json({ month: start.toISOString().slice(0, 7), users: rows.map((r) => ({ userId: r.user_id, tokens: Number(r.total) })), clients: clients.map((r) => ({ client: r.client, tokens: Number(r.total) })), credit });
     } catch {
       console.error('internal usage: query failed');
       res.status(503).json({ error: 'The usage could not be read' });

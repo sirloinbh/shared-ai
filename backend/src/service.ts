@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import type Anthropic from '@anthropic-ai/sdk';
 import express, { type Request, type Response, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import type { z } from 'zod';
 
 import { BodySchema, summaryOf, systemPrompt, textOf } from './chat.js';
 import type { ChatStore } from './chat-store.js';
@@ -45,6 +46,8 @@ export type ServiceDeps = {
   /** Insights created after a time (insights.ts), of `apps` only when given; left out, /service/insights answers 404. */
   insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>;
   keepAliveMs?: number;
+  /** Chat turns one caller may have running at once (default 4). */
+  callerMaxConcurrent?: number;
   /** Requests per minute per client address, token or not (default 120). */
   requestsPerMinute?: number;
   newId?: () => string;
@@ -84,6 +87,8 @@ function viewFor(hub: ToolHub, caller: ServiceCaller): ToolSource {
 export function createServiceRouter(deps: ServiceDeps): Router {
   const router = Router();
   const busy = new Set<string>();
+  const running = new Map<string, number>();
+  const maxConcurrent = deps.callerMaxConcurrent ?? 4;
   const keepAliveMs = deps.keepAliveMs ?? 15_000;
   const newId = deps.newId ?? randomUUID;
   const log = deps.log ?? ((line: string) => console.log(line));
@@ -239,14 +244,29 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     const body = BodySchema.safeParse(req.body);
     if (!body.success) return void (note(caller.name, 'chat', 400), res.status(400).json({ error: 'Invalid request' }));
     if (!deps.caller) return void (note(caller.name, 'chat', 503), res.status(503).json({ error: 'The AI service has no Claude key yet' }));
-    const { messages: input, context } = body.data;
     const acting = actingFor(req, caller, 'chat');
     if ('error' in acting) {
       if (acting.status === 403) deps.events?.hit('tool_call.refused', caller.name, 'chat:not_allowed_user');
       return void (note(caller.name, 'chat', acting.status), res.status(acting.status).json({ error: acting.error }));
     }
+    if ((running.get(caller.name) ?? 0) >= maxConcurrent) {
+      deps.events?.hit('rate_limit.hit', 'ai_service_concurrent');
+      note(caller.name, 'chat', 429);
+      return void res.status(429).set('Retry-After', '10').json({ error: 'Too many answers are running for this caller. Wait for one to finish.' });
+    }
+    running.set(caller.name, (running.get(caller.name) ?? 0) + 1);
+    try {
+      await turn(res, caller, deps.caller, body.data, acting);
+    } finally {
+      running.set(caller.name, running.get(caller.name)! - 1);
+    }
+  });
 
-    let conversationId = body.data.conversationId;
+  /** One chat turn, from loading the conversation to the end of the stream. */
+  async function turn(res: Response, caller: ServiceCaller, claude: ClaudeCaller, data: z.infer<typeof BodySchema>, acting: { owner: string; userId?: string }): Promise<void> {
+    const { messages: input, context } = data;
+
+    let conversationId = data.conversationId;
     let history: Anthropic.MessageParam[] = [];
     if (conversationId) {
       const loaded = await deps.store.load(conversationId, acting.owner);
@@ -274,7 +294,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
 
     try {
       const { messages } = await runToolLoop({
-        caller: deps.caller,
+        caller: claude,
         hub: viewFor(deps.hub, caller),
         request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
@@ -295,7 +315,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       send({ type: 'done', conversationId });
     } catch (err) {
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
-      if (err instanceof BudgetExceededError) send({ type: 'limit', message: 'The monthly AI limit is reached. It resets at the start of next month.' });
+      if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, message: 'The monthly AI limit is reached. It resets at the start of next month.' });
       else {
         console.error(`service chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);
         send({ type: 'error', message: 'The assistant could not answer. Try again.' });
@@ -305,7 +325,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       busy.delete(conversationId);
       res.end();
     }
-  });
+  }
 
   return router;
 }

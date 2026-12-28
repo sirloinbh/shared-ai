@@ -96,6 +96,14 @@ export const MIGRATIONS: readonly { id: string; sql: string }[] = [
       create index insights_created on insights (created_at);
     `,
   },
+  {
+    // #134: which client spent the tokens (`ai-shell`, `service:<caller>`), for the per-caller monthly cap.
+    id: '007_ai_usage_client',
+    sql: `
+      alter table ai_usage add column client text;
+      create index ai_usage_client_month on ai_usage (client, created_at);
+    `,
+  },
 ];
 
 type Client = Db & { release: () => void };

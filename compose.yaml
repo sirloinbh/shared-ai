@@ -46,6 +46,7 @@ services:
       # One user's share per month, and whether users other than the owner may use the AI shell (#77).
       AI_USER_MONTHLY_TOKEN_LIMIT: ${AI_USER_MONTHLY_TOKEN_LIMIT:-200000}
       AI_PLAN_TOKEN_LIMITS: ${AI_PLAN_TOKEN_LIMITS:-}
+      AI_SERVICE_CALLER_MONTHLY_TOKEN_LIMIT: ${AI_SERVICE_CALLER_MONTHLY_TOKEN_LIMIT:-500000}
       AI_OPEN_TO_USERS: ${AI_OPEN_TO_USERS:-false}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-opus-5-5}
