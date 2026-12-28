@@ -382,3 +382,19 @@ test('refused tool calls and a burst of 429s are counted as events without any i
     await s.close();
   }
 });
+
+test('a request that came through the public proxy is refused before the token is checked', async () => {
+  const s = await setup();
+  try {
+    for (const header of ['x-forwarded-for', 'x-real-ip']) {
+      for (const authorization of [`Bearer ${TOKEN}`, 'Bearer wrong']) {
+        const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} }, { authorization, [header]: '203.0.113.5' });
+        assert.equal(res.status, 403, header);
+      }
+    }
+    assert.equal(s.app.state.calls.length, 0);
+    assert.equal(s.logs.length, 0);
+  } finally {
+    await s.close();
+  }
+});
