@@ -94,15 +94,6 @@ export function parsePlanLimits(value: string | undefined): Record<string, numbe
   return limits;
 }
 
-/**
- * AI_OPEN_TO_USERS is refused: the AI shell offers every app's tools to whoever may chat, and the generated app list
- * does not say which apps are for the owner only (#107). The open mode in the routers stays for when it does.
- */
-const openToUsers = (env: NodeJS.ProcessEnv): false => {
-  if (env.AI_OPEN_TO_USERS?.trim().toLowerCase() === 'true') throw new Error('AI_OPEN_TO_USERS=true is not supported yet: other users would get the tools of owner-only apps (#107). Set it to false');
-  return false;
-};
-
 /** Reads the service settings from the environment. Every key is listed in .env.example. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
@@ -114,7 +105,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     userMonthlyTokenLimit: positiveInt(env, 'AI_USER_MONTHLY_TOKEN_LIMIT', 200_000),
     callerMonthlyTokenLimit: positiveInt(env, 'AI_SERVICE_CALLER_MONTHLY_TOKEN_LIMIT', 500_000),
     planTokenLimits: parsePlanLimits(env.AI_PLAN_TOKEN_LIMITS),
-    openToUsers: openToUsers(env),
+    openToUsers: env.AI_OPEN_TO_USERS?.trim().toLowerCase() === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || undefined,
     model: env.CLAUDE_MODEL?.trim() || 'claude-opus-5-5',
     authUrl: env.AUTH_INTERNAL_URL?.trim() || undefined,

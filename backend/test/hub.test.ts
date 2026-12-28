@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import { REGISTRY_APPS } from '../src/apps.generated.js';
 import { toolApps } from '../src/apps.js';
+import { openAppsView } from '../src/loop.js';
 import { hubToolName, parseToolList, ToolCallError, ToolHub } from '../src/hub.js';
 import { createSigner, pemFromEnv, TOKEN_SECONDS } from '../src/signing.js';
 import { MAX_TOKEN_SECONDS, startFakeApp, verifyCallToken, WORKOUT_TOOLS } from './fake-app.js';
@@ -175,5 +176,29 @@ test('two refreshes started together join one run: one list request per app', as
   } finally {
     await one.close();
     await two.close();
+  }
+});
+
+test('a call for another user never reaches an owner-only or unlisted app (#107)', async () => {
+  for (const name of ['workout-memo', 'study-log', 'not-listed-yet']) {
+    const app = await startFakeApp(name, publicKey, WORKOUT_TOOLS.map((t) => ({ ...t, scope: t.scope.replace('workout-memo', name) })));
+    const hub = new ToolHub({ apps: [{ name, url: app.url }], signer, owner: 'user-1', log: quiet });
+    try {
+      await hub.refresh();
+      const tool = hubToolName(name, 'list_workouts');
+      const open = name === 'study-log';
+      const view = openAppsView(hub);
+      assert.equal(view.list().length > 0, open, name);
+      assert.equal(view.get(tool) !== undefined, open, name);
+      for (const call of [() => hub.call(tool, {}, { client: 'ai-shell', owner: 'user-2' }), async () => view.call(tool, {}, { client: 'ai-shell', owner: 'user-2' })]) {
+        if (open) await call();
+        else await assert.rejects(call, (err: unknown) => err instanceof ToolCallError && err.status === 403);
+      }
+      assert.equal(app.state.calls.length, open ? 2 : 0, name);
+      await hub.call(tool, {}, { client: 'ai-shell' });
+      assert.equal(app.state.calls.at(-1)?.caller.owner, 'user-1');
+    } finally {
+      await app.close();
+    }
   }
 });

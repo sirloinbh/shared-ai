@@ -2,7 +2,7 @@
 // `shared-ai` on start and every few minutes, and calls a tool with POST <app>/internal/tools/<name>. An app that does
 // not answer drops out of the list until it answers again. The contract is the managed file
 // backend/src/standard/tools.ts in each app (docs/ai-tools.md in project-standards).
-import type { AppTarget } from './apps.js';
+import { type AppTarget, openToAll } from './apps.js';
 import { LIST_TOOL, type Signer } from './signing.js';
 
 export type ToolAnnotations = { readOnlyHint: boolean; destructiveHint: boolean };
@@ -161,6 +161,8 @@ export class ToolHub {
     if (!tool) throw new ToolCallError(404, `Unknown tool ${name}`);
     const app = this.options.apps.find((a) => a.name === tool.app);
     if (!app) throw new ToolCallError(404, `Unknown app ${tool.app}`);
+    // Every call passes here, so this holds whatever list the caller was given (#107).
+    if ((context.owner ?? this.options.owner) !== this.options.owner && !openToAll(app.name)) throw new ToolCallError(403, `Tool ${name} is not available to this user`);
     const scopes = !context.scopes || context.scopes.includes(tool.scope) ? [tool.scope] : [];
     const token = this.options.signer.sign({ app: app.name, owner: context.owner ?? this.options.owner, client: context.client, scopes, tool: tool.tool });
     let response: Response;

@@ -23,7 +23,8 @@ import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
-import { runToolLoop, type ToolSource } from './loop.js';
+import { openAppsView, runToolLoop, type ToolSource } from './loop.js';
+import { openToAll } from './apps.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
 import type { Insight } from './insights.js';
 import type { PeriodReview, StoredPeriod } from './period-review.js';
@@ -69,7 +70,7 @@ const readable = (tool: HubTool, caller: ServiceCaller) => tool.annotations.read
 const writable = (name: string, tool: HubTool, caller: ServiceCaller) => tool.scope.endsWith(':write') && caller.writes.includes(name) && (caller.apps === null || caller.apps.includes(tool.app));
 
 /** The hub as one caller sees it: read tools of its apps only. */
-function viewFor(hub: ToolHub, caller: ServiceCaller): ToolSource {
+function viewFor(hub: ToolSource, caller: ServiceCaller): ToolSource {
   return {
     list: () => hub.list().filter((tool) => readable(tool, caller)),
     get: (name) => {
@@ -165,6 +166,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     if (!tool) return reply(404, { error: `Unknown tool ${name}` });
     // A write tool runs only when it is on this caller's write list; every other tool that changes data is refused.
     const write = !tool.annotations.readOnlyHint || !tool.scope.endsWith(':read');
+    if (acting.owner !== deps.owner && !openToAll(tool.app)) return refuse('owner_only', { error: `Tool ${name} is not available to this user` });
     if (write && !writable(name, tool, caller)) return refuse('write_not_allowed', { error: 'This tool changes data; service callers may only read' });
     if (!write && !readable(tool, caller)) return refuse('not_available', { error: `Tool ${name} is not available to this caller` });
     try {
@@ -186,6 +188,19 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     note(caller.name, req.baseUrl.split('/').pop()!, 403);
     deps.events?.hit('tool_call.refused', caller.name, 'review:not_available');
     res.status(403).json({ error: 'Reviews are not available to this caller' });
+  });
+
+  // Reviews and insights are the owner's data. While others may use the service, the call has to say it is for the owner.
+  router.use(['/service/weekly-review', '/service/review', '/service/insights'], (req, res, next) => {
+    if (!deps.openToUsers) return next();
+    const caller = res.locals.caller as ServiceCaller;
+    const route = req.baseUrl.split('/').pop()!;
+    const acting = actingFor(req, caller, route);
+    const refused = 'error' in acting ? acting : acting.owner === deps.owner ? undefined : { status: 403, error: 'Only the owner may read this' };
+    if (!refused) return next();
+    note(caller.name, route, refused.status);
+    if (refused.status === 403) deps.events?.hit('tool_call.refused', caller.name, `${route}:not_allowed_user`);
+    res.status(refused.status).json({ error: refused.error });
   });
 
   router.post('/service/weekly-review', async (_req: Request, res: Response) => {
@@ -295,7 +310,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     try {
       const { messages } = await runToolLoop({
         caller: claude,
-        hub: viewFor(deps.hub, caller),
+        hub: viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
         request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
         // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.

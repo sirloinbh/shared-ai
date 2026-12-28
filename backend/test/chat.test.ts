@@ -13,7 +13,7 @@ import { type Db, MIGRATIONS } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
 import { createSessionCheck, type SessionCheck } from '../src/session.js';
 import { createSigner } from '../src/signing.js';
-import { startFakeApp } from './fake-app.js';
+import { startFakeApp, WORKOUT_TOOLS } from './fake-app.js';
 
 const OWNER = 'user-1';
 const ORIGIN = 'https://workout-memo.daysofme.com';
@@ -68,11 +68,12 @@ const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use
 
 type Setup = { base: string; app: Awaited<ReturnType<typeof startFakeApp>>; requests: Anthropic.MessageCreateParamsNonStreaming[]; db: ReturnType<typeof fakeDb>; close: () => Promise<void> };
 
-async function setup(options: { answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
+async function setup(options: { appName?: string; answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
-  const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
-  const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }], signer, owner: OWNER, log: () => {} });
+  const appName = options.appName ?? 'workout-memo';
+  const app = await startFakeApp(appName, createPublicKey(signer.publicKeyPem()), WORKOUT_TOOLS.map((t) => ({ ...t, scope: t.scope.replace('workout-memo', appName) })));
+  const hub = new ToolHub({ apps: [{ name: appName, url: app.url }], signer, owner: OWNER, log: () => {} });
   await hub.refresh();
   const db = fakeDb(options.usedTokens, options.userTokens);
   const answers = [...(options.answers ?? [])];
@@ -383,7 +384,8 @@ test('with openToUsers another signed-in user chats, and the tool call carries t
   const s = await setup({
     openToUsers: true,
     session: asUser('user-2'),
-    answers: [claudeMessage([toolUse('t1', 'workout_memo__list_workouts', { from: '2026-11-01', to: '2026-11-18' })], 'tool_use'), claudeMessage([text('Done.')])],
+    appName: 'study-log',
+    answers: [claudeMessage([toolUse('t1', 'study_log__list_workouts', { from: '2026-11-01', to: '2026-11-18' })], 'tool_use'), claudeMessage([text('Done.')])],
   });
   try {
     const res = await post(s, '/api/chat', BODY);
@@ -401,6 +403,30 @@ test('with openToUsers another signed-in user chats, and the tool call carries t
     assert.equal(owner.app.state.calls[0]?.caller.owner, OWNER);
   } finally {
     await owner.close();
+  }
+});
+
+test('with openToUsers another user is offered and can call no tool of an owner-only or unlisted app (#107)', async () => {
+  for (const appName of ['workout-memo', 'health-log', 'not-listed-yet']) {
+    const name = `${appName.replace(/-/g, '_')}__list_workouts`;
+    const answers = () => [claudeMessage([toolUse('t1', name, {})], 'tool_use'), claudeMessage([text('Done.')])];
+    const s = await setup({ openToUsers: true, appName, session: asUser('user-2'), answers: answers() });
+    try {
+      const events = parse(await (await post(s, '/api/chat', BODY)).text());
+      assert.equal(s.requests[0]!.tools, undefined, appName);
+      assert.deepEqual(events.map((e) => e.type), ['start', 'tool_result', 'text', 'done'], appName);
+      assert.equal(events[1]!.ok, false);
+      assert.equal(s.app.state.calls.length, 0, appName);
+    } finally {
+      await s.close();
+    }
+    const owner = await setup({ openToUsers: true, appName, answers: answers() });
+    try {
+      await (await post(owner, '/api/chat', BODY)).text();
+      assert.equal(owner.app.state.calls[0]?.caller.owner, OWNER, appName);
+    } finally {
+      await owner.close();
+    }
   }
 });
 
