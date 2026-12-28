@@ -359,6 +359,29 @@ test('POST /api/service/insights answers the insights after a time and checks it
   }
 });
 
+test('a caller limited to one app gets only that app\'s insights and no reviews', async () => {
+  const insight = (app: string): Insight => ({ job: `${app}-weekly`, app, period: 'week', start: '2026-12-21', end: '2026-12-27', title: 'T', body: 'B', model: 'claude-opus-5-5', createdAt: '2026-12-27T11:31:00.000Z' });
+  const asked: (readonly string[] | null)[] = [];
+  let reviewReads = 0;
+  const read = async () => (reviewReads++, undefined);
+  const s = await setup({
+    callers: `dev-career-portfolio:${TOKEN}:workout-memo`,
+    latestReview: read,
+    latestPeriodReview: read,
+    insightsSince: async (_since, apps) => (asked.push(apps), [insight('workout-memo'), insight('money-ledger')].filter((i) => apps === null || apps.includes(i.app))),
+  });
+  try {
+    const res = await s.post('/api/service/insights', { since: '2026-12-27T00:00:00.000Z' });
+    assert.deepEqual(((await res.json()) as { insights: Insight[] }).insights.map((i) => i.app), ['workout-memo']);
+    assert.deepEqual(asked, [['workout-memo']]);
+    assert.equal((await s.post('/api/service/weekly-review', {})).status, 403);
+    for (const period of ['day', 'week', 'month']) assert.equal((await s.post('/api/service/review', { period })).status, 403, period);
+    assert.equal(reviewReads, 0);
+  } finally {
+    await s.close();
+  }
+});
+
 test('without a review reader the weekly review route answers 404', async () => {
   const s = await setup();
   try {
@@ -378,29 +401,6 @@ test('refused tool calls and a burst of 429s are counted as events without any i
     assert.deepEqual(hits[0], ['tool_call.refused', 'dev-career-portfolio', 'workout_memo__add_workout:write_not_allowed']);
     assert.ok(hits.filter((h) => h[0] === 'rate_limit.hit').length >= 2);
     assert.ok(!JSON.stringify(hits).includes('do-not-send'));
-  } finally {
-    await s.close();
-  }
-});
-
-test('a caller limited to one app gets only that app\'s insights and no reviews', async () => {
-  const insight = (app: string): Insight => ({ job: `${app}-weekly`, app, period: 'week', start: '2026-12-21', end: '2026-12-27', title: 'T', body: 'B', model: 'claude-opus-5-5', createdAt: '2026-12-27T11:31:00.000Z' });
-  const asked: (readonly string[] | null)[] = [];
-  let reviewReads = 0;
-  const read = async () => (reviewReads++, undefined);
-  const s = await setup({
-    callers: `dev-career-portfolio:${TOKEN}:workout-memo`,
-    latestReview: read,
-    latestPeriodReview: read,
-    insightsSince: async (_since, apps) => (asked.push(apps), [insight('workout-memo'), insight('money-ledger')].filter((i) => apps === null || apps.includes(i.app))),
-  });
-  try {
-    const res = await s.post('/api/service/insights', { since: '2026-12-27T00:00:00.000Z' });
-    assert.deepEqual(((await res.json()) as { insights: Insight[] }).insights.map((i) => i.app), ['workout-memo']);
-    assert.deepEqual(asked, [['workout-memo']]);
-    assert.equal((await s.post('/api/service/weekly-review', {})).status, 403);
-    for (const period of ['day', 'week', 'month']) assert.equal((await s.post('/api/service/review', { period })).status, 403, period);
-    assert.equal(reviewReads, 0);
   } finally {
     await s.close();
   }

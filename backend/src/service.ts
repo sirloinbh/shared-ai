@@ -7,8 +7,7 @@
 // Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server only: no cookie, no CORS, and a request with
 // an Origin header (a browser) is refused. Only read-only tools are reachable, except the write tools an entry of
 // AI_SERVICE_TOKENS names for its caller: Claude is only ever offered read tools, and a direct call to any other tool
-// that changes data is refused before any app is contacted. There is no confirmation flow. A caller with an app list gets
-// only its apps' insights, and no reviews (a review covers every app).
+// that changes data is refused before any app is contacted. There is no confirmation flow.
 // Every call is made for the owner with client `service:<caller>`, so each app's audit row names the caller.
 import { randomUUID } from 'node:crypto';
 
