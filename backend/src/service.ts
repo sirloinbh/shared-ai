@@ -5,8 +5,8 @@
 //   POST /api/service/weekly-review the latest weekly review: -> { review } (null when none yet)
 //   POST /api/service/review     { period: 'day' | 'week' | 'month' } the latest review of that period: -> { review } (null when none yet)
 //   POST /api/service/insights   { since: ISO time } insights created after it, oldest first, at most 100: -> { insights }
-// Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server only: no cookie, no CORS, and a request with
-// an Origin header (a browser) is refused. Only read-only tools are reachable, except the write tools an entry of
+// Auth: `Authorization: Bearer <token>` (service-auth.ts). Server to server on the Docker network only: no cookie, no
+// CORS, and a request with an Origin header (a browser) or from the public proxy (X-Forwarded-For, X-Real-IP) is refused. Only read-only tools are reachable, except the write tools an entry of
 // AI_SERVICE_TOKENS names for its caller: Claude is only ever offered read tools, and a direct call to any other tool
 // that changes data is refused before any app is contacted. There is no confirmation flow.
 // A call is made for the acting user (`system`: the owner) with client `service:<caller>`, so each app's audit row names
@@ -106,6 +106,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
   router.use('/service', (req, res, next) => {
     // A browser sends Origin; this API is for backends only, so a browser (and any CORS use) is refused.
     if (req.headers.origin) return void res.status(403).json({ error: 'This API is for backends only' });
+    // The server proxy sets these; the apps call over the Docker network without them.
+    if (req.headers['x-forwarded-for'] !== undefined || req.headers['x-real-ip'] !== undefined) return void res.status(403).json({ error: 'This API is for the private network only' });
     if (req.method !== 'POST') return void res.status(405).set('Allow', 'POST').json({ error: 'Use POST' });
     const caller = authenticateService(req.get('authorization'), deps.callers);
     if (!caller) {
