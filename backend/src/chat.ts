@@ -5,7 +5,7 @@
 // credentials, and the header `X-Requested-With: ai-shell` on every POST (a custom header forces a CORS preflight,
 // so a foreign page cannot send it). Only the owner (AI_OWNER_ID) may chat, unless `openToUsers` lets every signed-in user in (#77); tool calls then carry the session user's ID. Events, one JSON object per `data:` line:
 //   start {conversationId}  text {delta}  tool_call {id, app, tool, input, readOnly, needsConfirmation}  tool_result {id, ok, summary}
-//   limit {message, scope}  error {message}  done {conversationId}   (scope: `user` for the user's own limit, `service` for the shared one)
+//   limit {message, scope}  error {message}  done {conversationId, stopped?}   (stopped: `max_tokens` or `refusal`, an unfinished answer; scope: `user` for the user's own limit, `service` for the shared one)
 // GET /api/chat/usage answers the signed-in user's tokens this month and their limit (#77).
 // `start` comes first: the shell needs the id to answer a confirmation (POST /api/chat/confirm) while the stream is
 // still open, because `done` is sent only after that answer (#907).
@@ -108,6 +108,17 @@ export function summaryOf(result: Anthropic.ToolResultBlockParam): string {
   const text = typeof result.content === 'string' ? result.content : '';
   return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text;
 }
+
+/** Output tokens one chat answer may use: room for thinking plus a large tool input. Not streamed, so not higher (SDK timeout). */
+export const CHAT_MAX_TOKENS = 16_000;
+
+/** Why an answer is unfinished, for the `done` event; undefined when Claude finished it (#108). */
+export function unfinished(stopReason: Anthropic.Message['stop_reason']): 'max_tokens' | 'refusal' | undefined {
+  if (stopReason === 'max_tokens' || stopReason === 'model_context_window_exceeded') return 'max_tokens';
+  return stopReason === 'refusal' ? 'refusal' : undefined;
+}
+
+const UNFINISHED_TEXT = { max_tokens: '(The answer was cut off because it became too long.)', refusal: '(The assistant declined to answer this.)' };
 
 /** The message of a turn that failed, with a warning when the turn changed data before it failed (#110). */
 export function failureMessage(message: string, change: TurnChange | undefined): string {
@@ -285,10 +296,10 @@ export function createChatRouter(deps: ChatDeps): Router {
     };
     let progress: TurnProgress | undefined;
     try {
-      const { messages } = await runToolLoop({
+      const { messages, stopReason } = await runToolLoop({
         caller: deps.caller,
         hub: isOwner ? deps.hub : openAppsView(deps.hub),
-        request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
+        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
         context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell', userTokenLimit: limitFor(user) },
         approve: async (tool, _input, id) => {
@@ -309,7 +320,10 @@ export function createChatRouter(deps: ChatDeps): Router {
         },
       });
       await deps.store.save(conversationId, user.id, messages);
-      send({ type: 'done', conversationId });
+      const stopped = unfinished(stopReason);
+      // The shell shows text events, so it needs no change to tell the user.
+      if (stopped) send({ type: 'text', delta: `\n\n${UNFINISHED_TEXT[stopped]}` });
+      send({ type: 'done', conversationId, ...(stopped ? { stopped } : {}) });
     } catch (err) {
       await deps.store.saveFailedTurn(conversationId, user.id, progress);
       const failed = (message: string) => failureMessage(message, progress?.change);

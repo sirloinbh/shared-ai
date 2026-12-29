@@ -77,8 +77,33 @@ export type ToolLoopOptions = {
   maxRequests?: number;
 };
 
-/** Runs Claude and the tools it asks for until Claude stops asking. Returns the last message and the full history. */
-export async function runToolLoop(options: ToolLoopOptions): Promise<{ message: Anthropic.Message; messages: Anthropic.MessageParam[] }> {
+export type ToolLoopResult = {
+  /** The last Claude answer. */
+  message: Anthropic.Message;
+  /** The full history: every tool_use has its tool_result, so it can be stored and continued. */
+  messages: Anthropic.MessageParam[];
+  /** Why the last answer stopped. Anything but `end_turn` may be an unfinished answer. */
+  stopReason: Anthropic.Message['stop_reason'];
+};
+
+/** Error results for tool calls that do not run: a conversation with an open tool_use cannot continue. */
+const notRun = (uses: readonly Anthropic.ToolUseBlock[], reason: string): Anthropic.MessageParam => ({
+  role: 'user',
+  content: uses.map((use) => ({ type: 'tool_result', tool_use_id: use.id, content: reason, is_error: true })),
+});
+
+/**
+ * An answer as it goes into the history. A refusal can be empty, and an answer cut off early can end in thinking; the
+ * Messages API accepts neither from a stored assistant message, so a short text closes it.
+ */
+function historyContent(content: Anthropic.ContentBlock[]): Anthropic.MessageParam['content'] {
+  const last = content.at(-1)?.type;
+  if (last !== undefined && last !== 'thinking' && last !== 'redacted_thinking') return content;
+  return [...content, { type: 'text', text: '(The answer stopped here.)' }];
+}
+
+/** Runs Claude and the tools it asks for until Claude stops asking. */
+export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
   const { caller, hub, context, approve } = options;
   const messages: Anthropic.MessageParam[] = [...options.request.messages];
   const tools = claudeTools(hub.list(), options.firstApp);
@@ -91,17 +116,17 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<{ message: 
   for (let i = 0; ; i++) {
     const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools } : {}) }, context);
     // The whole content goes back, thinking blocks included, so the next request continues the same turn.
-    messages.push({ role: 'assistant', content: message.content });
+    messages.push({ role: 'assistant', content: historyContent(message.content) });
     options.hooks?.onMessage?.(message);
     const uses = message.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
-    if (message.stop_reason !== 'tool_use' || uses.length === 0) return { message, messages };
+    if (message.stop_reason !== 'tool_use' || uses.length === 0) {
+      // A call in an answer that was cut off or refused may be incomplete, so it never runs (#108).
+      if (uses.length > 0) messages.push(notRun(uses, 'Not run: the answer stopped before this call was complete.'));
+      return { message, messages, stopReason: message.stop_reason };
+    }
     if (i + 1 >= maxRequests) {
-      // Every tool_use needs a tool_result, or the stored conversation cannot continue.
-      messages.push({
-        role: 'user',
-        content: uses.map((use) => ({ type: 'tool_result', tool_use_id: use.id, content: 'Stopped: too many steps in one turn.', is_error: true })),
-      });
-      return { message, messages };
+      messages.push(notRun(uses, 'Stopped: too many steps in one turn.'));
+      return { message, messages, stopReason: message.stop_reason };
     }
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const use of uses) results.push(await runTool(hub, use, { client: context.client, ...(context.userId ? { owner: context.userId } : {}) }, approve, onChange, options.hooks));
