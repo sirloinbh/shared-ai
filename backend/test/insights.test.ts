@@ -169,3 +169,44 @@ test('the insight read filters by app in SQL, so the limit counts only the rows 
   assert.match(queries[0]!.sql, /app = any\(\$2\)\) order by created_at limit 100/);
   assert.deepEqual(queries[0]!.values, [since, ['workout-memo']]);
 });
+
+test('an insight is stored only when Claude finished it (#109)', async () => {
+  const call = (id: string) => toolUse(id, 'workout_memo__list_workouts', { from: '2026-12-21', to: '2026-12-27' });
+  for (const answer of [message([text('Half a sen')], 'max_tokens'), message([text('I will not')], 'refusal'), message([], 'refusal')]) {
+    const s = await setup([answer]);
+    try {
+      assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'unfinished');
+      assert.equal(s.store.rows.length, 0);
+    } finally {
+      await s.close();
+    }
+  }
+  // 12 requests on pace: 11 with tools, then the answer. Text beside a tool call is never the answer.
+  const steps = Array.from({ length: 11 }, (_, i) => message([text('Let me look.'), call(`t${i}`)], 'tool_use'));
+  for (const [last, result, rows] of [[message([text('Written from the data.')]), 'created', 1], [message([text('One more.'), call('t11')], 'tool_use'), 'unfinished', 0]] as const) {
+    const s = await setup([...steps, last]);
+    try {
+      assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), result);
+      assert.equal(s.store.rows.length, rows);
+      assert.equal(s.requests.length, 12);
+      assert.deepEqual(s.requests.at(-1)!.tool_choice, { type: 'none' });
+    } finally {
+      await s.close();
+    }
+  }
+});
+
+test('a job whose answer cannot be used is run twice, a failing one three times (#109)', async () => {
+  for (const [answers, runs] of [[Array.from({ length: 5 }, () => message([text('Half')], 'max_tokens')), 2], [[], 3]] as const) {
+    const s = await setup([...answers]);
+    try {
+      const stop = startInsightScheduler(s.deps, { now: () => SUNDAY_EVENING, jobs: [WORKOUT_WEEKLY], intervalMs: 5 });
+      for (let i = 0; i < 100 && s.requests.length < runs; i++) await new Promise((r) => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 60));
+      stop();
+      assert.equal(s.requests.length, runs);
+    } finally {
+      await s.close();
+    }
+  }
+});

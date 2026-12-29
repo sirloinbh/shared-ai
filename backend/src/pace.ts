@@ -115,10 +115,14 @@ export async function currentPace(db: Db, credit: CreditCycle, now: Date = new D
 /** The period a scheduled review covers. */
 export type Period = 'day' | 'week' | 'month';
 
-/** Model, length and requests for a pace level; undefined when the usable credit is spent. */
-export type Plan = { model: string; words: number; maxRequests: number };
+export type Effort = 'low' | 'medium' | 'high';
+
+/** Model, effort, length and requests for a pace level; undefined when the usable credit is spent. */
+export type Plan = { model: string; effort: Effort; words: number; maxRequests: number };
 
 const MODELS: Record<Exclude<PaceLevel, 'stop'>, string | undefined> = { low: 'claude-sonnet-5-5', normal: undefined, high: 'claude-fable-5-2' };
+// Set for each level, because the default differs by model (Opus 5.5 medium, Sonnet 5.5 and Fable 5.2 high).
+const EFFORT: Record<Exclude<PaceLevel, 'stop'>, Effort> = { low: 'medium', normal: 'medium', high: 'high' };
 const WORDS: Record<Period, Record<Exclude<PaceLevel, 'stop'>, number>> = {
   day: { low: 120, normal: 200, high: 350 },
   week: { low: 200, normal: 300, high: 500 },
@@ -129,7 +133,7 @@ const REQUESTS: Record<Exclude<PaceLevel, 'stop'>, number> = { low: 8, normal: 1
 /** `normal` uses the configured model (CLAUDE_MODEL). */
 export function planFor(level: PaceLevel, period: Period, model: string): Plan | undefined {
   if (level === 'stop') return undefined;
-  return { model: MODELS[level] ?? model, words: WORDS[period][level], maxRequests: REQUESTS[level] };
+  return { model: MODELS[level] ?? model, effort: EFFORT[level], words: WORDS[period][level], maxRequests: REQUESTS[level] };
 }
 
 /** The plan for this moment: from the pace when a credit is set, else `normal`. */
