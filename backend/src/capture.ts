@@ -13,7 +13,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { sendRefusal, summaryOf, textOf, todayInSeoul } from './chat.js';
+import { CHAT_MAX_TOKENS, sendRefusal, summaryOf, textOf, todayInSeoul, unfinished } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
@@ -37,6 +37,12 @@ export type CaptureDeps = {
 };
 
 const MAX_PROPOSALS = 10;
+
+/** Added to the note when Claude did not finish, so a missing record is not a surprise (#114). */
+const UNFINISHED_NOTE = {
+  max_tokens: '(The list may be incomplete: the answer was cut off. Check it against your note and send the rest again.)',
+  refusal: '(The assistant declined to answer this.)',
+};
 
 const CaptureSchema = z.object({
   text: z.string().trim().min(1).max(2000),
@@ -88,7 +94,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
       const message = await deps.caller.create(
         {
           model: deps.model,
-          max_tokens: 2048,
+          max_tokens: CHAT_MAX_TOKENS,
           system: capturePrompt((deps.now ?? (() => new Date()))()),
           messages: [{ role: 'user', content: body.data.text }],
           tools: [...byName.values()],
@@ -97,7 +103,10 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
       );
       const captureId = newId();
       const proposals = new Map<string, { name: string; proposal: Proposal }>();
-      for (const block of message.content) {
+      const stopped = unfinished(message.stop_reason);
+      // An answer that was cut off may end in a call with missing values; a refused one offers nothing.
+      const complete = stopped === 'refusal' ? [] : stopped && message.content.at(-1)?.type === 'tool_use' ? message.content.slice(0, -1) : message.content;
+      for (const block of complete) {
         if (block.type !== 'tool_use' || proposals.size >= MAX_PROPOSALS) continue;
         const tool: HubTool | undefined = hubTools.get(block.name);
         if (!tool) continue;
@@ -108,7 +117,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
         timer.unref();
         stored.set(captureId, { owner: user, proposals, timer });
       }
-      res.json({ captureId, proposals: [...proposals.values()].map((p) => p.proposal), note: textOf(message) });
+      res.json({ captureId, proposals: [...proposals.values()].map((p) => p.proposal), note: [textOf(message), ...(stopped ? [UNFINISHED_NOTE[stopped]] : [])].filter(Boolean).join('\n\n') });
     } catch (err) {
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
       if (err instanceof BudgetExceededError) return void res.status(429).json({ error: 'The monthly AI limit is reached. It resets at the start of next month.' });
