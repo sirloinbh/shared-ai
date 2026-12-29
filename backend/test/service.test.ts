@@ -611,7 +611,7 @@ test('service chat takes a long Korean prompt, and one over the limit gets an er
       const res = await chat('가'.repeat(length));
       assert.equal(res.status, 200);
       assert.match(await res.text(), /"type":"done"/);
-      assert.equal(s.requests.at(-1)!.messages[0]!.content.length, length);
+      assert.equal((s.requests.at(-1)!.messages[0]!.content as Anthropic.TextBlockParam[])[1]!.text.length, length);
     }
     assert.deepEqual(await refusal(await chat('가'.repeat(60_001))), [400, 'messages[0].content must be at most 60000 characters']);
     assert.deepEqual(await refusal(await chat('가'.repeat(100_000))), [413, 'The request body must be at most 256 kB, and messages[0].content at most 60000 characters']);
