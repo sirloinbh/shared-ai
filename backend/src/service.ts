@@ -307,15 +307,14 @@ export function createServiceRouter(deps: ServiceDeps): Router {
   async function turn(res: Response, caller: ServiceCaller, claude: ClaudeCaller, data: z.infer<typeof ServiceBodySchema>, acting: { owner: string; userId?: string }): Promise<void> {
     const { messages: input, context } = data;
 
-    let conversationId = data.conversationId;
+    // A call without an ID is a one-off: nothing of it is stored, and its new ID only names its usage rows (#106).
+    const stored = data.conversationId !== undefined;
+    const conversationId = data.conversationId ?? newId();
     let history: Anthropic.MessageParam[] = [];
-    if (conversationId) {
+    if (stored) {
       const loaded = await deps.store.load(conversationId, acting.owner);
       if (!loaded) return void (note(caller.name, 'chat', 404), res.status(404).json({ error: 'Unknown conversation' }));
       history = loaded;
-    } else {
-      conversationId = newId();
-      await deps.store.create(conversationId, acting.owner);
     }
     if (history.length >= 80) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is too long: start a new one' }));
     if (busy.has(conversationId)) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is still answering' }));
@@ -354,13 +353,13 @@ export function createServiceRouter(deps: ServiceDeps): Router {
           onProgress: (p) => (progress = p),
         },
       });
-      await deps.store.save(conversationId, acting.owner, messages);
+      if (stored) await deps.store.save(conversationId, acting.owner, messages);
       // No extra text here: a backend may use the text events as they are.
       const stopped = unfinished(stopReason);
       send({ type: 'done', conversationId, ...(stopped ? { stopped } : {}) });
     } catch (err) {
       // Only read tools run here, so there is no change to warn about.
-      await deps.store.saveFailedTurn(conversationId, acting.owner, progress);
+      if (stored) await deps.store.saveFailedTurn(conversationId, acting.owner, progress);
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
       if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, message: 'The monthly AI limit is reached. It resets at the start of next month.' });
       else {
