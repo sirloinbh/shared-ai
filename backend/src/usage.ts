@@ -50,6 +50,11 @@ export function monthStart(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 }
 
+/** The first moment of the next calendar month (UTC), when the monthly token limits start again. */
+export function nextMonthStart(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
 /** All tokens of this month's requests: input, output, cache read, and cache write. */
 export async function monthTokens(db: Db, now: Date): Promise<number> {
   const { rows } = await db.query<{ total: string | null }>(
@@ -68,6 +73,16 @@ export async function userMonthTokens(db: Db, userId: string, now: Date): Promis
     [userId, monthStart(now)],
   );
   return Number(rows[0]?.total ?? 0);
+}
+
+/** The prompt size of a conversation's last answered request: all input tokens, cached or not. 0 before the first one. */
+export async function lastPromptTokens(db: Db, conversationId: string): Promise<number> {
+  const { rows } = await db.query<{ tokens: string }>(
+    `select (input_tokens + cache_read_tokens + cache_write_tokens)::text as tokens
+       from ai_usage where conversation_id = $1 and error_code is null order by id desc limit 1`,
+    [conversationId],
+  );
+  return Number(rows[0]?.tokens ?? 0);
 }
 
 /** One service caller's tokens this month. */
