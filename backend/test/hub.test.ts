@@ -258,3 +258,28 @@ test('a write without an answer has an unknown outcome; a read, or a request tha
     await app.close();
   }
 });
+
+test('an abort stops a read but never a change that is running (#116)', async () => {
+  const app = await startFakeApp('workout-memo', publicKey);
+  try {
+    const signals: AbortSignal[] = [];
+    const hub = new ToolHub({
+      apps: [{ name: 'workout-memo', url: app.url }],
+      signer,
+      owner: 'user-1',
+      log: quiet,
+      fetch: (async (url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') signals.push(init.signal!);
+        return fetch(url, { ...init, signal: null });
+      }) as typeof fetch,
+    });
+    await hub.refresh();
+    const gone = new AbortController();
+    await hub.call('workout_memo__list_workouts', {}, { client: 'ai-shell', signal: gone.signal });
+    await hub.call('workout_memo__add_workout', {}, { client: 'ai-shell', signal: gone.signal });
+    gone.abort();
+    assert.deepEqual(signals.map((s) => s.aborted), [true, false]);
+  } finally {
+    await app.close();
+  }
+});

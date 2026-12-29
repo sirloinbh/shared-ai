@@ -22,7 +22,7 @@ export type AppTool = {
 export type HubTool = AppTool & { app: string; tool: string };
 
 /** Who the hub calls for: the owner, the client (`stdio`, `ai-shell`, an MCP client ID), and the granted scopes. */
-export type CallContext = { client: string; scopes?: readonly string[]; /** Who the call acts for (the token's subject). Default: the hub's owner. */ owner?: string };
+export type CallContext = { client: string; scopes?: readonly string[]; /** Who the call acts for (the token's subject). Default: the hub's owner. */ owner?: string; /** Stops a read whose answer nobody waits for (#116). A change is never stopped: it may be half done. */ signal?: AbortSignal };
 
 export class ToolCallError extends Error {
   readonly status: number;
@@ -191,13 +191,14 @@ export class ToolHub {
     if ((context.owner ?? this.options.owner) !== this.options.owner && !openToAll(app.name)) throw new ToolCallError(403, `Tool ${name} is not available to this user`);
     const scopes = !context.scopes || context.scopes.includes(tool.scope) ? [tool.scope] : [];
     const token = this.options.signer.sign({ app: app.name, owner: context.owner ?? this.options.owner, client: context.client, scopes, tool: tool.tool });
+    const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
     let response: Response;
     try {
       response = await this.options.fetch(`${app.url}/internal/tools/${encodeURIComponent(tool.tool)}`, {
         method: 'POST',
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify(input ?? {}),
-        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        signal: context.signal && tool.annotations.readOnlyHint ? AbortSignal.any([timeout, context.signal]) : timeout,
       });
     } catch (err) {
       const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code;

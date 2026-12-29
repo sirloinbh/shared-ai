@@ -3,7 +3,7 @@ import { createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
-import type Anthropic from '@anthropic-ai/sdk';
+import Anthropic from '@anthropic-ai/sdk';
 
 import { createApp } from '../src/app.js';
 import { ChatStore } from '../src/chat-store.js';
@@ -73,7 +73,7 @@ const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use
 
 type Setup = { base: string; app: Awaited<ReturnType<typeof startFakeApp>>; requests: Anthropic.MessageCreateParamsNonStreaming[]; db: ReturnType<typeof fakeDb>; close: () => Promise<void> };
 
-async function setup(options: { appName?: string; answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; maxConcurrent?: number; now?: () => Date; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
+async function setup(options: { appName?: string; /** `hang`: no answer until the request is aborted. */ answers?: (Anthropic.Message | 'hang')[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; maxConcurrent?: number; now?: () => Date; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const appName = options.appName ?? 'workout-memo';
@@ -85,11 +85,11 @@ async function setup(options: { appName?: string; answers?: Anthropic.Message[];
   const requests: Anthropic.MessageCreateParamsNonStreaming[] = [];
   const client: MessagesClient = {
     messages: {
-      create: async (params) => {
+      create: (params, request) => {
         requests.push(structuredClone(params));
         const next = answers.shift();
-        if (!next) throw new Error('no scripted answer left');
-        return next;
+        if (next === 'hang') return new Promise((_, reject) => request!.signal!.addEventListener('abort', () => reject(new Anthropic.APIUserAbortError())));
+        return next ? Promise.resolve(next) : Promise.reject(new Error('no scripted answer left'));
       },
     },
   };
@@ -853,6 +853,54 @@ test('the shell chat keeps its limit of 8,000 characters (#118)', async () => {
   };
   try {
     assert.deepEqual([await chat(8000), await chat(8001)], [200, 400]);
+  } finally {
+    await s.close();
+  }
+});
+
+/** Waits until `done` holds; fails after 5 seconds. */
+async function until(done: () => boolean) {
+  for (let i = 0; !done(); i += 1) {
+    if (i > 500) assert.fail('timed out');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('a closed stream stops the running Claude request, keeps the finished steps and frees the conversation (#116)', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const s = await setup({ answers: [claudeMessage([toolUse('t1', 'workout_memo__add_workout', { date: '2026-11-18' })], 'tool_use'), 'hang', claudeMessage([text('Hello again')])] });
+  try {
+    const first = await readUntil(await post(s, '/api/chat', BODY), (e) => e.type === 'tool_call');
+    assert.equal((await post(s, '/api/chat/confirm', { conversationId: CONVERSATION, callId: 't1', approve: true })).status, 204);
+    await until(() => s.requests.length === 2);
+    await first.reader.cancel();
+    await until(() => s.db.usage.length === 2);
+    assert.equal(s.db.usage[1]![11], 'aborted');
+
+    // The conversation takes a new turn, which knows about the change that was made.
+    let next = await post(s, '/api/chat', { ...BODY, conversationId: CONVERSATION });
+    for (let i = 0; next.status === 409 && i < 50; i += 1) next = await post(s, '/api/chat', { ...BODY, conversationId: CONVERSATION });
+    assert.equal(parse(await next.text()).at(-1)!.type, 'done');
+    assert.equal(s.requests.length, 3, 'the abandoned turn sent nothing more');
+    assert.deepEqual(s.requests[2]!.messages.map((m) => m.role), ['user', 'assistant', 'user', 'user']);
+    assertPaired(s.requests[2]!.messages);
+    assert.equal(s.app.state.calls.length, 1);
+    assert.equal(errors.mock.callCount(), 0, 'a user who leaves is no error');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a change that waits for Allow when the stream closes is refused, and Claude is not asked again (#116)', async () => {
+  const s = await setup({ answers: [claudeMessage([toolUse('t1', 'workout_memo__add_workout', {}), toolUse('t2', 'workout_memo__list_workouts', {})], 'tool_use')] });
+  try {
+    const first = await readUntil(await post(s, '/api/chat', BODY), (e) => e.type === 'tool_call');
+    await first.reader.cancel();
+    const saved = () => s.db.conversations.get(CONVERSATION)!.messages as Anthropic.MessageParam[];
+    await until(() => saved().length === 3);
+    assertPaired(saved());
+    assert.equal(s.app.state.calls.length, 0, 'the read after it does not run either');
+    assert.equal(s.requests.length, 1);
   } finally {
     await s.close();
   }

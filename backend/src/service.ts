@@ -18,7 +18,7 @@ import express, { type ErrorRequestHandler, type Request, type Response, Router 
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
-import { CHAT_MAX_TOKENS, chatBodySchema, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
+import { CHAT_MAX_TOKENS, chatBodySchema, goneSignal, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
 import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
@@ -336,15 +336,12 @@ export function createServiceRouter(deps: ServiceDeps): Router {
 
     note(caller.name, 'chat', 200);
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
-    let closed = false;
+    const gone = goneSignal(res);
     const send = (event: Record<string, unknown>) => {
-      if (!closed) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      if (!gone.aborted) res.write(`data: ${JSON.stringify(event)}\n\n`);
     };
     send({ type: 'start', conversationId });
-    const keepAlive = setInterval(() => !closed && res.write(': keep-alive\n\n'), keepAliveMs);
-    res.on('close', () => {
-      closed = true;
-    });
+    const keepAlive = setInterval(() => !gone.aborted && res.write(': keep-alive\n\n'), keepAliveMs);
 
     let progress: TurnProgress | undefined;
     try {
@@ -353,6 +350,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
         hub: viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
         request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
         firstApp: context.app,
+        signal: gone,
         // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.
         context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, page: context.page, client: `service:${caller.name}` },
         // Only read tools are offered, so nothing asks; a tool that did would be refused.
@@ -374,6 +372,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     } catch (err) {
       // Only read tools run here, so there is no change to warn about.
       if (stored) await deps.store.saveFailedTurn(conversationId, acting.owner, progress);
+      // The caller hung up: nobody reads an event, and it is no error for the log.
+      if (gone.aborted && err === gone.reason) return;
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
       if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, resetsAt: err.resetsAt.toISOString(), message: limitMessage(err) });
       else {
