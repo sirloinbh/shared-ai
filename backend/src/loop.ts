@@ -75,6 +75,11 @@ export type ToolLoopOptions = {
   firstApp?: string;
   /** Claude requests at most per turn (default 10). The last one cannot use tools, so the turn ends with an answer (#109). */
   maxRequests?: number;
+  /**
+   * Nobody waits for the turn any more (#116). A running Claude request or read stops, a running change finishes, and
+   * the turn throws the signal's reason. `onProgress` has the finished steps by then.
+   */
+  signal?: AbortSignal;
 };
 
 export type ToolLoopResult = {
@@ -126,7 +131,7 @@ export const MAX_RESULT_CHARS = 40_000;
 
 /** Runs Claude and the tools it asks for until Claude stops asking. */
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
-  const { caller, hub, context, approve } = options;
+  const { caller, hub, context, approve, signal } = options;
   const messages: Anthropic.MessageParam[] = [...options.request.messages];
   const tools = claudeTools(hub.list(), options.firstApp);
   const maxRequests = options.maxRequests ?? 10;
@@ -136,9 +141,10 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
     if (change !== 'made') change = next;
   };
   for (let i = 0; ; i++) {
+    signal?.throwIfAborted();
     const stepLimit = i + 1 >= maxRequests;
     // The tools stay in the request (the history names them); `none` only stops new calls.
-    const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools, ...(stepLimit ? { tool_choice: { type: 'none' as const } } : {}) } : {}) }, context);
+    const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools, ...(stepLimit ? { tool_choice: { type: 'none' as const } } : {}) } : {}) }, context, signal);
     // The whole content goes back, thinking blocks included, so the next request continues the same turn.
     messages.push({ role: 'assistant', content: historyContent(message.content) });
     options.hooks?.onMessage?.(message);
@@ -153,7 +159,7 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
       return { message, messages, stopReason: message.stop_reason, stepLimit };
     }
     const results: Anthropic.ToolResultBlockParam[] = [];
-    for (const use of uses) results.push(await runTool(hub, use, { client: context.client, ...(context.userId ? { owner: context.userId } : {}) }, approve, onChange, options.hooks));
+    for (const use of uses) results.push(await runTool(hub, use, { client: context.client, ...(context.userId ? { owner: context.userId } : {}), ...(signal ? { signal } : {}) }, approve, onChange, options.hooks));
     // All results in one user message, so parallel calls stay parallel.
     // Reported without LAST_STEP: after a failure the user's next message joins this one, and that turn may use tools.
     options.hooks?.onProgress?.({ messages: [...messages, { role: 'user', content: results }], change });
@@ -161,6 +167,9 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
     messages.push({ role: 'user', content: lastStep ? [...results, { type: 'text', text: LAST_STEP }] : results });
   }
 }
+
+/** The result of a tool call that an abort stopped. It stays in the history, where the next turn reads it. */
+const GONE = 'Not finished: the user closed the connection.';
 
 async function runTool(
   hub: ToolSource,
@@ -175,12 +184,15 @@ async function runTool(
     return result;
   };
   const fail = (text: string) => done({ type: 'tool_result', tool_use_id: use.id, content: text, is_error: true });
+  if (callContext.signal?.aborted) return fail(GONE);
   const tool = hub.get(use.name);
   if (!tool) return fail(`Unknown tool ${use.name}`);
   hooks?.onToolCall?.(use, tool);
   if (!tool.annotations.readOnlyHint && !(await approve(tool, use.input, use.id))) return fail('The user did not allow this change.');
   try {
     const result = await hub.call(use.name, use.input, callContext);
+    // Stopped while the answer was arriving: what came is not the result.
+    if (callContext.signal?.aborted && tool.annotations.readOnlyHint) return fail(GONE);
     if (!tool.annotations.readOnlyHint) onChange('made');
     const content = JSON.stringify(result);
     if (content.length <= MAX_RESULT_CHARS) return done({ type: 'tool_result', tool_use_id: use.id, content });
@@ -188,6 +200,7 @@ async function runTool(
     if (!tool.annotations.readOnlyHint) return done({ type: 'tool_result', tool_use_id: use.id, content: 'The change was made. Its answer is too long to show.' });
     return fail(`The result is too long (${content.length} characters, at most ${MAX_RESULT_CHARS}). Ask for less: a shorter date range, a lower limit, or a narrower filter.`);
   } catch (err) {
+    if (callContext.signal?.aborted && tool.annotations.readOnlyHint) return fail(GONE);
     if (err instanceof ToolCallError && err.outcomeUnknown) onChange('unknown');
     return fail(err instanceof ToolCallError ? err.message : 'The tool call failed.');
   }

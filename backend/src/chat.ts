@@ -157,6 +157,21 @@ export function sendRefusal(res: Response, reason: string): void {
   });
 }
 
+/**
+ * Aborts when the client goes away before its answer is finished (#116): nobody can read the rest, so no more is spent
+ * on it. A finished response closes too, and that is no abort.
+ */
+export function goneSignal(res: Response): AbortSignal {
+  const controller = new AbortController();
+  const check = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  // The client may have left while the turn was being set up, before anyone listened.
+  if (res.destroyed) check();
+  else res.on('close', check);
+  return controller.signal;
+}
+
 export function createChatRouter(deps: ChatDeps): Router {
   const router = Router();
   /** The monthly token cap of this user: their plan's, else the default; undefined means none. */
@@ -292,15 +307,14 @@ export function createChatRouter(deps: ChatDeps): Router {
     }
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
-    let closed = false;
+    const gone = goneSignal(res);
     const send = (event: Record<string, unknown>) => {
-      if (!closed) res.write(`data: ${JSON.stringify(event)}\n\n`);
+      if (!gone.aborted) res.write(`data: ${JSON.stringify(event)}\n\n`);
     };
     send({ type: 'start', conversationId });
-    const keepAlive = setInterval(() => !closed && res.write(': keep-alive\n\n'), keepAliveMs);
+    const keepAlive = setInterval(() => !gone.aborted && res.write(': keep-alive\n\n'), keepAliveMs);
     const mine = new Set<string>();
-    res.on('close', () => {
-      closed = true;
+    gone.addEventListener('abort', () => {
       // A closed stream cannot show the question, so what waits counts as refused.
       for (const key of mine) {
         const entry = pending.get(key);
@@ -313,7 +327,7 @@ export function createChatRouter(deps: ChatDeps): Router {
     });
 
     const ask = (_toolName: string, id: string): Promise<boolean> => {
-      if (closed) return Promise.resolve(false);
+      if (gone.aborted) return Promise.resolve(false);
       const key = `${conversationId}:${id}`;
       mine.add(key);
       return new Promise<boolean>((resolve) => {
@@ -331,6 +345,7 @@ export function createChatRouter(deps: ChatDeps): Router {
         hub: isOwner ? deps.hub : openAppsView(deps.hub),
         request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
         firstApp: context.app,
+        signal: gone,
         context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell', userTokenLimit: limitFor(user) },
         approve: async (tool, _input, id) => {
           // A change that was not confirmed (refused, timed out, or the stream closed) is a security event (#34).
@@ -356,6 +371,8 @@ export function createChatRouter(deps: ChatDeps): Router {
       send({ type: 'done', conversationId, ...(stopped ? { stopped } : {}) });
     } catch (err) {
       await deps.store.saveFailedTurn(conversationId, user.id, progress);
+      // The user left: nobody reads an event, and it is no error for the log.
+      if (gone.aborted && err === gone.reason) return;
       const failed = (message: string) => failureMessage(message, progress?.change);
       if (err instanceof BudgetExceededError) {
         deps.events?.hit('ai.limit_reached', err.scope);

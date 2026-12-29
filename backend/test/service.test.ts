@@ -3,7 +3,7 @@ import { createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
-import type Anthropic from '@anthropic-ai/sdk';
+import Anthropic from '@anthropic-ai/sdk';
 
 import { createApp } from '../src/app.js';
 import { ChatStore } from '../src/chat-store.js';
@@ -29,6 +29,7 @@ function memoryDb() {
   const usage: unknown[][] = [];
   return {
     conversations,
+    usage,
     query: async <R>(text: string, values: unknown[] = []) => {
       if (/insert into chat_conversations/.test(text)) {
         conversations.set(values[0] as string, { owner: values[1] as string, messages: JSON.parse(values[2] as string) });
@@ -62,7 +63,7 @@ const message = (content: Anthropic.ContentBlock[], stop: Anthropic.Message['sto
 const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anthropic.ContentBlock;
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
-async function setup(options: { appName?: string; callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; callerLimit?: number; maxConcurrent?: number; hold?: Promise<void>; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
+async function setup(options: { appName?: string; callers?: string; answers?: Anthropic.Message[]; requestsPerMinute?: number; openToUsers?: boolean; callerLimit?: number; maxConcurrent?: number; hold?: Promise<void>; /** Claude answers only when the request is aborted. */ hang?: boolean; latestReview?: () => Promise<WeeklyReview | undefined>; latestPeriodReview?: (period: 'day' | 'month') => Promise<PeriodReview | undefined>; insightsSince?: (since: Date, apps: readonly string[] | null) => Promise<Insight[]>; events?: SecurityEventSink } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const appName = options.appName ?? 'workout-memo';
@@ -74,8 +75,9 @@ async function setup(options: { appName?: string; callers?: string; answers?: An
   const requests: Anthropic.MessageCreateParamsNonStreaming[] = [];
   const client: MessagesClient = {
     messages: {
-      create: async (params) => {
+      create: async (params, request) => {
         requests.push(structuredClone(params));
+        if (options.hang) await new Promise((_, reject) => request!.signal!.addEventListener('abort', () => reject(new Anthropic.APIUserAbortError())));
         await options.hold;
         const next = answers.shift();
         if (!next) throw new Error('no scripted answer left');
@@ -672,6 +674,26 @@ test('service chat takes a long Korean prompt, and one over the limit gets an er
     assert.deepEqual(await refusal(await s.post('/api/service/tools/workout_memo__list_workouts', { input: { x: 'a'.repeat(40_000) } })), [413, 'The request body must be at most 32 kB']);
     assert.equal(s.requests.length, 2);
     assert.deepEqual(s.logs.slice(-4).map((l) => (JSON.parse(l) as { status?: number }).status), [400, 413, 400, 413]);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a caller that hangs up stops the Claude request and gets its slot back (#116)', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const s = await setup({ hang: true, maxConcurrent: 1 });
+  try {
+    for (let turn = 1; turn <= 2; turn += 1) {
+      const res = await s.post('/api/service/chat', BODY);
+      assert.equal(res.status, 200, 'the only slot is free');
+      for (let i = 0; s.requests.length < turn && i < 500; i += 1) await new Promise((r) => setTimeout(r, 10));
+      await res.body!.cancel();
+      for (let i = 0; s.db.usage.length < turn && i < 500; i += 1) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(s.db.usage[turn - 1]?.[11], 'aborted');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(s.requests.length, 2, 'one request per turn');
+    assert.equal(errors.mock.callCount(), 0);
   } finally {
     await s.close();
   }
