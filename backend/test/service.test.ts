@@ -578,3 +578,25 @@ test('a cut-off answer is marked on done and adds no text of its own (#108)', as
     await s.close();
   }
 });
+
+test('service chat takes a long Korean prompt, and one over the limit gets an error that names it (#118)', async () => {
+  const s = await setup({ answers: [message([text('Read.')]), message([text('Read.')])] });
+  const chat = (content: string, rest: object = {}) => s.post('/api/service/chat', { ...BODY, ...rest, messages: [{ role: 'user', content }] });
+  const refusal = async (res: Response) => [res.status, ((await res.json()) as { error: string }).error];
+  try {
+    for (const length of [30_000, 60_000]) {
+      const res = await chat('가'.repeat(length));
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /"type":"done"/);
+      assert.equal(s.requests.at(-1)!.messages[0]!.content.length, length);
+    }
+    assert.deepEqual(await refusal(await chat('가'.repeat(60_001))), [400, 'messages[0].content must be at most 60000 characters']);
+    assert.deepEqual(await refusal(await chat('가'.repeat(100_000))), [413, 'The request body must be at most 256 kB, and messages[0].content at most 60000 characters']);
+    assert.deepEqual(await refusal(await chat('hi', { context: { app: 'A B', page: '/' } })), [400, 'Invalid request: context.app']);
+    assert.deepEqual(await refusal(await s.post('/api/service/tools/workout_memo__list_workouts', { input: { x: 'a'.repeat(40_000) } })), [413, 'The request body must be at most 32 kB']);
+    assert.equal(s.requests.length, 2);
+    assert.deepEqual(s.logs.slice(-4).map((l) => (JSON.parse(l) as { status?: number }).status), [400, 413, 400, 413]);
+  } finally {
+    await s.close();
+  }
+});

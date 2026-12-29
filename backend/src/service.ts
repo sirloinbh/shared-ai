@@ -14,11 +14,11 @@
 import { randomUUID } from 'node:crypto';
 
 import type Anthropic from '@anthropic-ai/sdk';
-import express, { type Request, type Response, Router } from 'express';
+import express, { type ErrorRequestHandler, type Request, type Response, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import type { z } from 'zod';
+import { z } from 'zod';
 
-import { BodySchema, CHAT_MAX_TOKENS, summaryOf, systemPrompt, textOf, unfinished } from './chat.js';
+import { CHAT_MAX_TOKENS, chatBodySchema, summaryOf, systemPrompt, textOf, unfinished } from './chat.js';
 import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
@@ -63,6 +63,22 @@ export type ServiceDeps = {
 /** The field of a call that names the user it is for. `system` is a scheduled job, which acts for the owner. */
 const SYSTEM_USER = 'system';
 const MAX_USER_ID = 128;
+
+/** Characters in one chat message of a service caller: a backend sends whole job postings and forms (#118). */
+const MAX_PROMPT_CHARS = 60_000;
+/** JSON body of /service/chat: 60,000 characters of 3 bytes each (Korean), plus escapes and the other fields. */
+const CHAT_BODY_KB = 256;
+const BODY_KB = 32;
+const ServiceBodySchema = chatBodySchema(MAX_PROMPT_CHARS);
+
+/** The 400 text for a chat body: the first wrong field, with the limit when it is too long. Never the value. */
+function bodyError(error: z.ZodError): string {
+  const issue = error.issues[0];
+  const field = issue?.path.map((part, i) => (typeof part === 'number' ? `[${part}]` : `${i ? '.' : ''}${String(part)}`)).join('');
+  if (!issue || !field) return 'Invalid request';
+  if (field === 'messages[0].content' && issue.code === 'too_big') return `messages[0].content must be at most ${MAX_PROMPT_CHARS} characters`;
+  return `Invalid request: ${field}`;
+}
 
 /** A tool a service caller may use: it only reads (annotation and scope agree) and its app is allowed. */
 const readable = (tool: HubTool, caller: ServiceCaller) => tool.annotations.readOnlyHint && tool.scope.endsWith(':read') && (caller.apps === null || caller.apps.includes(tool.app));
@@ -124,7 +140,16 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     res.locals.caller = caller;
     next();
   });
-  router.use('/service', express.json({ limit: '32kb' }));
+  // The second parser skips a body the first one read.
+  router.use('/service/chat', express.json({ limit: `${CHAT_BODY_KB}kb` }));
+  router.use('/service', express.json({ limit: `${BODY_KB}kb` }));
+  const tooLarge: ErrorRequestHandler = (err: unknown, req, res, next) => {
+    if ((err as { type?: unknown } | null)?.type !== 'entity.too.large') return next(err);
+    const chat = /^\/chat\/?$/i.test(req.path);
+    note((res.locals.caller as ServiceCaller).name, chat ? 'chat' : req.path.split('/')[1]!, 413);
+    res.status(413).json({ error: `The request body must be at most ${chat ? `${CHAT_BODY_KB} kB, and messages[0].content at most ${MAX_PROMPT_CHARS} characters` : `${BODY_KB} kB`}` });
+  };
+  router.use('/service', tooLarge);
 
   /**
    * The user a chat or tool call is for: `owner` to sign with and `userId` for the usage row (none for a scheduled job).
@@ -257,8 +282,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
 
   router.post('/service/chat', async (req: Request, res: Response) => {
     const caller = res.locals.caller as ServiceCaller;
-    const body = BodySchema.safeParse(req.body);
-    if (!body.success) return void (note(caller.name, 'chat', 400), res.status(400).json({ error: 'Invalid request' }));
+    const body = ServiceBodySchema.safeParse(req.body);
+    if (!body.success) return void (note(caller.name, 'chat', 400), res.status(400).json({ error: bodyError(body.error) }));
     if (!deps.caller) return void (note(caller.name, 'chat', 503), res.status(503).json({ error: 'The AI service has no Claude key yet' }));
     const acting = actingFor(req, caller, 'chat');
     if ('error' in acting) {
@@ -279,7 +304,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
   });
 
   /** One chat turn, from loading the conversation to the end of the stream. */
-  async function turn(res: Response, caller: ServiceCaller, claude: ClaudeCaller, data: z.infer<typeof BodySchema>, acting: { owner: string; userId?: string }): Promise<void> {
+  async function turn(res: Response, caller: ServiceCaller, claude: ClaudeCaller, data: z.infer<typeof ServiceBodySchema>, acting: { owner: string; userId?: string }): Promise<void> {
     const { messages: input, context } = data;
 
     let conversationId = data.conversationId;

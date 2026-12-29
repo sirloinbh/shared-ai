@@ -61,14 +61,18 @@ export type ChatDeps = {
 const MAX_HISTORY_MESSAGES = 80;
 const SUMMARY_CHARS = 300;
 
-export const BodySchema = z.object({
-  conversationId: z.uuid().optional(),
-  messages: z.array(z.object({ role: z.literal('user'), content: z.string().trim().min(1).max(8000) })).length(1),
-  context: z.object({
-    app: z.string().regex(/^[a-z0-9-]{1,64}$/),
-    page: z.string().regex(/^\/[\w\-./~%]{0,199}$/),
-  }),
-});
+/** The body of one chat turn, with at most `maxChars` characters in the message. */
+export const chatBodySchema = (maxChars: number) =>
+  z.object({
+    conversationId: z.uuid().optional(),
+    messages: z.array(z.object({ role: z.literal('user'), content: z.string().trim().min(1).max(maxChars) })).length(1),
+    context: z.object({
+      app: z.string().regex(/^[a-z0-9-]{1,64}$/),
+      page: z.string().regex(/^\/[\w\-./~%]{0,199}$/),
+    }),
+  });
+
+const BodySchema = chatBodySchema(8000);
 
 const ConfirmSchema = z.object({ conversationId: z.uuid(), callId: z.string().min(1).max(200), approve: z.boolean() });
 
