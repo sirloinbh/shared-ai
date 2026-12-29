@@ -143,7 +143,7 @@ test('nothing runs before the hour, without a key, or with an empty answer; a fa
     assert.equal(await runPeriodReview(s.deps, 'day', new Date('2026-12-21T21:00:00Z')), 'too-early');
     assert.equal(await runPeriodReview({ ...s.deps, caller: undefined }, 'day', MORNING), 'no-claude');
     assert.equal(await runPeriodReview(s.deps, 'day', MORNING), 'empty');
-    assert.equal(await runPeriodReview(s.deps, 'month', MORNING), 'failed');
+    assert.equal(await runPeriodReview(s.deps, 'month', MORNING), 'unreachable');
     assert.equal(s.store.reviews.size, 0);
   } finally {
     await s.close();
@@ -188,7 +188,7 @@ test('a job that fails or stores nothing writes an error line without the answer
   try {
     const deps = { ...s.deps, log: (line: string) => lines.push(line) };
     assert.equal(await runPeriodReview(deps, 'day', MORNING), 'unfinished');
-    assert.equal(await runPeriodReview(deps, 'day', MORNING), 'failed');
+    assert.equal(await runPeriodReview(deps, 'day', MORNING), 'unreachable');
     const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown>).map(({ time: _time, ...rest }) => rest);
     assert.deepEqual(parsed, [
       { level: 'error', event: 'job_not_stored', job: 'day review', stopReason: 'max_tokens', stepLimit: false, text: true },
