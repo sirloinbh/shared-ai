@@ -567,3 +567,14 @@ test('a chat turn that fails after a tool round keeps the completed steps (#110)
     await s.close();
   }
 });
+
+test('a cut-off answer is marked on done and adds no text of its own (#108)', async () => {
+  const s = await setup({ answers: [message([text('Part')], 'max_tokens')] });
+  try {
+    const raw = await (await s.post('/api/service/chat', BODY)).text();
+    assert.match(raw, /"type":"done".*"stopped":"max_tokens"/);
+    assert.equal(raw.match(/"type":"text"/g)?.length, 1);
+  } finally {
+    await s.close();
+  }
+});

@@ -698,3 +698,21 @@ test('a history that cannot be saved after a failed turn still ends with the err
     await s.close();
   }
 });
+
+test('an answer that was cut off or refused is shown and marked on done, and the conversation can go on (#108)', async () => {
+  for (const [stop, sentence] of [['max_tokens', /cut off/], ['refusal', /declined/]] as const) {
+    const s = await setup({ answers: [claudeMessage([text('Part'), toolUse('t1', 'workout_memo__add_workout', {})], stop), claudeMessage([text('Hi.')])] });
+    try {
+      const events = parse(await (await post(s, '/api/chat', BODY)).text());
+      assert.deepEqual(events.map((e) => e.type), ['start', 'text', 'text', 'done']);
+      assert.match(String(events[2]!.delta), sentence);
+      assert.equal(events[3]!.stopped, stop);
+      const next = parse(await (await post(s, '/api/chat', { ...BODY, conversationId: CONVERSATION })).text());
+      assert.deepEqual(next.at(-1), { type: 'done', conversationId: CONVERSATION }, 'a finished answer has no mark');
+      assertPaired(s.requests[1]!.messages);
+      assert.equal(s.app.state.calls.length, 0);
+    } finally {
+      await s.close();
+    }
+  }
+});

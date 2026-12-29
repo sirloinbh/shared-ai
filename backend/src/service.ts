@@ -18,7 +18,7 @@ import express, { type Request, type Response, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import type { z } from 'zod';
 
-import { BodySchema, summaryOf, systemPrompt, textOf } from './chat.js';
+import { BodySchema, CHAT_MAX_TOKENS, summaryOf, systemPrompt, textOf, unfinished } from './chat.js';
 import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
@@ -309,10 +309,10 @@ export function createServiceRouter(deps: ServiceDeps): Router {
 
     let progress: TurnProgress | undefined;
     try {
-      const { messages } = await runToolLoop({
+      const { messages, stopReason } = await runToolLoop({
         caller: claude,
         hub: viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
-        request: { model: deps.model, max_tokens: 4096, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
+        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
         firstApp: context.app,
         // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.
         context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, page: context.page, client: `service:${caller.name}` },
@@ -329,7 +329,9 @@ export function createServiceRouter(deps: ServiceDeps): Router {
         },
       });
       await deps.store.save(conversationId, acting.owner, messages);
-      send({ type: 'done', conversationId });
+      // No extra text here: a backend may use the text events as they are.
+      const stopped = unfinished(stopReason);
+      send({ type: 'done', conversationId, ...(stopped ? { stopped } : {}) });
     } catch (err) {
       // Only read tools run here, so there is no change to warn about.
       await deps.store.saveFailedTurn(conversationId, acting.owner, progress);

@@ -293,3 +293,40 @@ test('the tools of the current app come first and the rest keep their order (#91
     'an app with no tools changes nothing',
   );
 });
+
+test('a tool call in an answer that was cut off or refused does not run and still gets a result (#108)', async () => {
+  const pair = generateKeyPairSync('ed25519');
+  const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
+  const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
+  try {
+    const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }], signer, owner: 'user-1', log: () => {} });
+    await hub.refresh();
+    const { db } = fakeDb();
+    for (const stop of ['max_tokens', 'refusal'] as const) {
+      const cut = message({ stop_reason: stop, content: [{ type: 'tool_use', id: 't1', name: 'workout_memo__add_workout', input: {}, caller: { type: 'direct' } } as Anthropic.ToolUseBlock] });
+      const { client } = fakeClient([cut]);
+      const caller = new ClaudeCaller({ client, db, monthlyTokenLimit: 100_000 });
+      const { messages, stopReason } = await runToolLoop({ caller, hub, request: params, context: { client: 'ai-shell' }, approve: async () => assert.fail('must not ask') });
+      assert.equal(stopReason, stop);
+      const [result] = messages.at(-1)!.content as Anthropic.ToolResultBlockParam[];
+      assert.deepEqual([messages.at(-1)!.role, result?.tool_use_id, result?.is_error], ['user', 't1', true], stop);
+    }
+    assert.equal(app.state.calls.length, 0);
+  } finally {
+    await app.close();
+  }
+});
+
+test('an answer that is empty or ends in thinking is closed with text in the history (#108)', async () => {
+  const { db } = fakeDb();
+  const thinking = { type: 'thinking', thinking: '', signature: 's' } as Anthropic.ThinkingBlock;
+  for (const [stop, content] of [['refusal', []], ['max_tokens', [thinking]]] as const) {
+    const { client } = fakeClient([message({ stop_reason: stop, content: [...content] })]);
+    const caller = new ClaudeCaller({ client, db, monthlyTokenLimit: 100_000 });
+    const hub = { list: () => [], get: () => undefined, call: async () => null };
+    const { messages } = await runToolLoop({ caller, hub, request: params, context: { client: 'ai-shell' }, approve: async () => false });
+    const saved = messages.at(-1)!.content as Anthropic.ContentBlockParam[];
+    assert.deepEqual(saved.slice(0, -1), content);
+    assert.equal(saved.at(-1)?.type, 'text');
+  }
+});
