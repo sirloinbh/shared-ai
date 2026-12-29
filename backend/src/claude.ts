@@ -11,8 +11,15 @@ import { clientMonthTokens, lastPromptTokens, monthTokens, nextMonthStart, recor
 
 /** The one SDK method this service uses, so a fake can stand in for the client in tests. */
 export type MessagesClient = {
-  messages: { create: (params: Anthropic.MessageCreateParamsNonStreaming) => Promise<Anthropic.Message> };
+  messages: { create: (params: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => Promise<Anthropic.Message> };
 };
+
+/**
+ * How long the SDK waits for one answer, and how often it tries again after a lost connection, a timeout, a 429 or a 5xx
+ * (#116). An answer is not streamed, so the time has to hold CHAT_MAX_TOKENS of output. One retry, because each one may
+ * pay for the whole prompt again. The SDK's defaults are 10 minutes and 2 retries.
+ */
+export const CLIENT_OPTIONS = { timeout: 8 * 60_000, maxRetries: 1 } as const;
 
 /** Where a request comes from, for the usage row. */
 export type RequestContext = {
@@ -57,6 +64,7 @@ export function limitMessage(err: BudgetExceededError): string {
 /** A short code for the usage row; never the message, which can quote the request. */
 export function errorCode(err: unknown): string {
   if (err instanceof BudgetExceededError) return err.scope === 'service' ? 'budget' : `${err.scope}_budget`;
+  if (err instanceof Anthropic.APIUserAbortError) return 'aborted';
   if (err instanceof Anthropic.APIConnectionTimeoutError) return 'timeout';
   if (err instanceof Anthropic.APIConnectionError) return 'connection';
   if (err instanceof Anthropic.APIError) return err.status ? `http_${err.status}` : 'api';
@@ -125,14 +133,18 @@ export class ClaudeCaller {
     return (await lastPromptTokens(this.options.db, conversationId)) > MAX_PROMPT_TOKENS;
   }
 
-  /** One Claude request: budget check, the call, and its usage row. */
-  async create(params: Anthropic.MessageCreateParamsNonStreaming, context: RequestContext = {}): Promise<Anthropic.Message> {
+  /**
+   * One Claude request: budget check, the call, and its usage row. An abort of `signal` stops it and throws the signal's
+   * reason. The row of a stopped request has the code `aborted` and no tokens, because no answer says how many it used.
+   */
+  async create(params: Anthropic.MessageCreateParamsNonStreaming, context: RequestContext = {}, signal?: AbortSignal): Promise<Anthropic.Message> {
     await this.checkBudget(context.userId, context.userTokenLimit, context.client);
+    signal?.throwIfAborted();
     const started = Date.now();
     const base = { conversationId: context.conversationId ?? null, userId: context.userId ?? null, client: context.client ?? null, app: context.app ?? null, page: context.page ?? null };
     let message: Anthropic.Message;
     try {
-      message = await this.options.client.messages.create(params);
+      message = await this.options.client.messages.create(params, signal ? { signal } : undefined);
     } catch (err) {
       await this.record({
         ...base,
@@ -146,6 +158,7 @@ export class ClaudeCaller {
         toolCalls: 0,
         errorCode: errorCode(err),
       });
+      signal?.throwIfAborted();
       throw err;
     }
     const { usage } = message;

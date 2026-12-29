@@ -364,3 +364,18 @@ test('an answer that is empty or ends in thinking is closed with text in the his
     assert.equal(saved.at(-1)?.type, 'text');
   }
 });
+
+test('an abort during a read ends the turn, and the history to keep does not hold the cut-off answer (#116)', async () => {
+  const gone = new AbortController();
+  const tool = { name: 'read', app: 'x-app', tool: 'read', description: '', inputSchema: {}, scope: 'x-app:read', annotations: { readOnlyHint: true, destructiveHint: false } };
+  // The hub answers null when the body stops halfway.
+  const hub: ToolSource = { list: () => [tool], get: () => tool, call: async () => (gone.abort(), null) };
+  const use = { type: 'tool_use', id: 't1', name: 'read', input: {}, caller: { type: 'direct' } } as Anthropic.ToolUseBlock;
+  const { client, requests } = fakeClient([message({ stop_reason: 'tool_use', content: [use] })]);
+  const caller = new ClaudeCaller({ client, db: fakeDb().db, monthlyTokenLimit: 10_000 });
+  let kept: Anthropic.MessageParam[] = [];
+  const turn = runToolLoop({ caller, hub, request: params, context: { client: 'ai-shell' }, approve: async () => false, signal: gone.signal, hooks: { onProgress: (p) => (kept = p.messages) } });
+  await assert.rejects(turn, (err: unknown) => err === gone.signal.reason);
+  assert.equal(requests.length, 1);
+  assert.equal((kept.at(-1)!.content as Anthropic.ToolResultBlockParam[])[0]!.is_error, true);
+});
