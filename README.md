@@ -75,6 +75,10 @@ Every key is in [.env.example](.env.example). On the server the secret values co
 
 `GET /api/internal/usage` answers `{month, users: [{userId, tokens}]}` for the admin console (largest first, at most 1000 users, rows without a user left out). It needs `Authorization: Bearer <AI_USAGE_TOKEN>` (SSM `/sirloinbh/shared-ai/ai-usage-token`, 32 to 256 characters; a user step to create) and is for the Docker network only (`http://shared-ai-api:3111/api/internal/usage`): a request with an `Origin` or `X-Forwarded-For` header (a browser, or anything that came through the server proxy) answers 403. Without the token the route is off (404). 60 requests a minute.
 
+## Error log (#124)
+
+A failure writes one JSON line on stderr, for example `{"time":"…","level":"error","event":"chat_turn_failed","error":"RateLimitError","code":"http_429"}`. The daily report (`deploy/report.sh`) and the deploy count the lines with `"level":"error"`, so any of them fails the day's report while `REPORT_ERROR_LIMIT` is 0. A line holds the event, the error's class and short code, and names such as the job or tool; never a prompt, a tool input, an answer or an error message. An app that stops answering the hub is `"level":"warn"` (`hub_app_dropped`), because a deploy of that app is enough for it. Find them with `docker compose logs api --since 24h | grep '"level":"error"'`.
+
 ## Security events (#1606)
 
 shared-ai reports abuse signals to shared-security (contract: `docs/sending-events.md` there): `ai.limit_reached` (scope `user` or `service`), `tool_call.refused` (a service caller asked for a tool it may not use, or a signed-in account the AI shell refused) and `rate_limit.hit` (the 429s of `/api/service`). Hits are counted in memory per type and key; one event per key goes out every minute with `count`, `window` and the top labels (tool names and reasons, never tool input, prompts or answers). A send runs in the background with a 2 second timeout, logs one line on failure and is dropped, so it never breaks a request.

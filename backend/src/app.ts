@@ -1,10 +1,11 @@
-import express from 'express';
+import express, { type ErrorRequestHandler } from 'express';
 
 import { type CaptureDeps, createCaptureRouter } from './capture.js';
 import { type ChatDeps, createChatRouter } from './chat.js';
 import { createTodayRouter, type TodayDeps } from './today.js';
 import { createReviewRouter, type ReviewRouteDeps } from './weekly-review.js';
 import { createInternalUsageRouter, type InternalUsageDeps } from './internal-usage.js';
+import { logError } from './log.js';
 import { createServiceRouter, type ServiceDeps } from './service.js';
 
 export type AppOptions = {
@@ -24,6 +25,15 @@ export type AppOptions = {
   service?: ServiceDeps;
   /** The admin console's usage read (epic #1588). Left out, /api/internal/usage answers 404. */
   internalUsage?: InternalUsageDeps;
+};
+
+/** What a route did not catch: a request error (a bad or too large body) keeps its status, anything else is a logged 500. */
+const onError: ErrorRequestHandler = (err: unknown, req, res, next) => {
+  const status = (err as { status?: unknown } | null)?.status;
+  const known = typeof status === 'number' && status >= 400 && status < 500 ? status : undefined;
+  if (known === undefined) logError('request_error', err, { method: req.method, path: req.path });
+  if (res.headersSent) return next(err);
+  res.status(known ?? 500).json({ error: known === undefined ? 'Internal error' : known === 413 ? 'The request body is too large' : 'Invalid request' });
 };
 
 /** The HTTP API: the health check and, when `chat` is given, the AI shell's /api/chat. */
@@ -55,5 +65,6 @@ export function createApp({ ping, apps, chat, capture, review, today, service, i
   app.use((_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
+  app.use(onError);
   return app;
 }

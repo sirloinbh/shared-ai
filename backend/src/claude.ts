@@ -5,6 +5,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 import type { Db } from './db.js';
+import { logError } from './log.js';
 import { type CreditCycle, cycleBounds, spentSince } from './pace.js';
 import { clientMonthTokens, monthTokens, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
 
@@ -150,7 +151,7 @@ export class ClaudeCaller {
     try {
       await recordUsage(this.options.db, row);
     } catch (err) {
-      this.options.log(`claude: usage row not written (${row.model}, ${row.inputTokens + row.outputTokens} tokens): ${err instanceof Error ? err.message : String(err)}`);
+      logError('usage_row_not_written', err, { model: row.model, tokens: row.inputTokens + row.outputTokens }, this.options.log);
     }
   }
 }

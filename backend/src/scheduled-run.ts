@@ -4,6 +4,7 @@
 import { CHAT_MAX_TOKENS, textOf } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { Db } from './db.js';
+import { logError } from './log.js';
 import { runToolLoop, type ToolSource } from './loop.js';
 import { type CreditCycle, currentPlan, type Period, type Plan } from './pace.js';
 
@@ -26,7 +27,6 @@ export type ScheduledRun = {
 
 /** Runs one job for its period, once. Never throws. */
 export async function runAndStore(deps: ScheduledDeps, run: ScheduledRun, now: Date): Promise<RunResult> {
-  const log = deps.log ?? console.error;
   if (!deps.caller) return 'no-claude';
   try {
     if (await run.exists()) return 'exists';
@@ -45,14 +45,14 @@ export async function runAndStore(deps: ScheduledDeps, run: ScheduledRun, now: D
     });
     const body = textOf(message).trim();
     if (stopReason !== 'end_turn' || !body) {
-      log(`${run.label} not stored (stop reason ${stopReason ?? 'none'}${stepLimit ? ', at the step limit' : ''}${body ? '' : ', no text'})`);
+      logError('job_not_stored', undefined, { job: run.label, stopReason: stopReason ?? 'none', stepLimit, text: body !== '' }, deps.log);
       return stopReason === 'end_turn' ? 'empty' : 'unfinished';
     }
     await run.store(body, plan.model);
     return 'created';
   } catch (err) {
     if (err instanceof BudgetExceededError) return 'budget';
-    log(`${run.label} failed (${err instanceof Error ? err.name : 'unknown'})`);
+    logError('job_failed', err, { job: run.label }, deps.log);
     return 'failed';
   }
 }

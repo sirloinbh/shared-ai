@@ -3,6 +3,7 @@
 // not answer drops out of the list until it answers again. The contract is the managed file
 // backend/src/standard/tools.ts in each app (docs/ai-tools.md in project-standards).
 import { type AppTarget, openToAll } from './apps.js';
+import { logError, logLine } from './log.js';
 import { LIST_TOOL, type Signer } from './signing.js';
 
 export type ToolAnnotations = { readOnlyHint: boolean; destructiveHint: boolean };
@@ -141,7 +142,7 @@ export class ToolHub {
       try {
         listener();
       } catch (err) {
-        this.options.log(`hub: change listener failed: ${err instanceof Error ? err.message : String(err)}`);
+        logError('hub_listener_failed', err, {}, this.options.log);
       }
     }
   }
@@ -149,7 +150,7 @@ export class ToolHub {
   /** Refreshes now and then every `intervalMs`. */
   async start(intervalMs: number): Promise<void> {
     await this.refresh();
-    this.timer = setInterval(() => void this.refresh().catch((err: unknown) => this.options.log(`hub: refresh failed: ${String(err)}`)), intervalMs);
+    this.timer = setInterval(() => void this.refresh().catch((err: unknown) => logError('hub_refresh_failed', err, {}, this.options.log)), intervalMs);
     this.timer.unref();
   }
 
@@ -204,8 +205,9 @@ export class ToolHub {
       const tools = parseToolList(app.name, await response.json());
       return tools.map((t) => ({ ...t, app: app.name, tool: t.name, name: hubToolName(app.name, t.name) }));
     } catch (err) {
-      // Most apps are not on the network yet; log only when an app that answered before stops answering.
-      if (this.byApp.has(app.name)) this.options.log(`hub: ${app.name} dropped: ${err instanceof Error ? err.message : String(err)}`);
+      // Most apps are not on the network yet; log only when an app that answered before stops answering. A deploy of the
+      // app is enough for that and the next refresh finds it again, so it is a warning.
+      if (this.byApp.has(app.name)) this.options.log(logLine('warn', 'hub_app_dropped', { app: app.name, reason: err instanceof Error ? err.message : String(err) }));
       return null;
     }
   }

@@ -3,6 +3,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { Db } from './db.js';
+import { logError } from './log.js';
 import type { TurnProgress } from './loop.js';
 
 export type Messages = Anthropic.MessageParam[];
@@ -33,7 +34,7 @@ export class ChatStore {
     try {
       await this.save(id, owner, progress.messages);
     } catch (err) {
-      console.error(`chat: history of a failed turn not saved (${err instanceof Error ? err.name : 'unknown'})`);
+      logError('chat_history_not_saved', err);
     }
   }
 }

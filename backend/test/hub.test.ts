@@ -111,7 +111,7 @@ test('an app that stops answering drops out, comes back when it answers, and eac
     app.state.down = true;
     await hub.refresh();
     assert.deepEqual(hub.list(), []);
-    assert.match(lines.join('\n'), /workout-memo dropped: HTTP 503/);
+    assert.match(lines.join('\n'), /"level":"warn","event":"hub_app_dropped","app":"workout-memo","reason":"HTTP 503"/);
     app.state.down = false;
     app.state.tools = [WORKOUT_TOOLS[0]];
     await hub.refresh();
