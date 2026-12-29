@@ -4,7 +4,7 @@ import test from 'node:test';
 import { CHAT_RETENTION_DAYS, deleteOldConversations, startChatRetention } from '../src/chat-retention.js';
 import type { Db } from '../src/db.js';
 
-test('only conversations without a turn for the retention period are deleted (#106)', async () => {
+test('only conversations without a message for the retention period are deleted (#106)', async () => {
   const queries: { text: string; values: unknown[] | undefined }[] = [];
   const db: Db = { query: async <R>(text: string, values?: unknown[]) => (queries.push({ text, values }), { rows: [{ deleted: '3' }] as R[] }) };
   assert.equal(await deleteOldConversations(db), 3);
@@ -23,7 +23,8 @@ test('the retention job runs at start and again after a failure, which is one er
     query: async <R>() => {
       runs += 1;
       if (runs === 1) throw new Error('secret detail');
-      if (runs === 3) finished();
+      // After the job's own log line for this run.
+      if (runs === 3) setImmediate(finished);
       return { rows: [{ deleted: runs === 2 ? '2' : '0' }] as R[] };
     },
   };
@@ -33,8 +34,8 @@ test('the retention job runs at start and again after a failure, which is one er
   await third;
   stop();
   clearTimeout(alive);
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 3);
   assert.match(lines[0]!, /"event":"chat_retention_failed"/);
   assert.ok(!lines[0]!.includes('secret detail'));
-  assert.deepEqual(JSON.parse(lines[1]!), { job: 'chat_retention', deleted: 2 });
+  assert.deepEqual(lines.slice(1).map((l) => JSON.parse(l) as unknown), [{ job: 'chat_retention', deleted: 2 }, { job: 'chat_retention', deleted: 0 }], 'a run that deletes nothing is logged too');
 });

@@ -37,7 +37,7 @@ if (config.openToUsers) console.error('WARNING: AI_OPEN_TO_USERS is on: every si
 const capture = chat ? { session: chat.session, caller, hub, owner: config.owner, model: config.model, events } : undefined;
 const today = chat ? { session: chat.session, hub, owner: config.owner } : undefined;
 const review = chat ? { session: chat.session, db: pool, owner: config.owner } : undefined;
-// Conversations without a turn for 90 days are deleted, once a day (#106).
+// Conversations without a message for 90 days are deleted, once a day (#106).
 startChatRetention(pool);
 // The weekly review (#1316) needs a Claude key; the check is cheap when it is not Sunday evening.
 if (caller) startWeeklyReviewScheduler({ db: pool, caller, hub, model: config.model, credit: config.credit });
