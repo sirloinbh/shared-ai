@@ -18,7 +18,7 @@ import express, { type ErrorRequestHandler, type Request, type Response, Router 
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
-import { CHAT_MAX_TOKENS, chatBodySchema, goneSignal, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
+import { CHAT_MAX_TOKENS, chatBodySchema, conversationApp, goneSignal, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
 import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
@@ -349,7 +349,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
         caller: claude,
         hub: viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
         request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
-        firstApp: context.app,
+        firstApp: conversationApp(history, context.app),
         signal: gone,
         // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.
         context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, page: context.page, client: `service:${caller.name}` },

@@ -112,6 +112,16 @@ export function userTurn(context: { app: string; page: string }, now: Date, text
   return { role: 'user', content: [{ type: 'text', text: where }, { type: 'text', text }] };
 }
 
+/**
+ * The app the conversation began in, from the block `userTurn` put into its first message. Its tools stay first for the
+ * whole conversation, because another tool order loses the prompt cache (#111). A new conversation begins in `current`.
+ */
+export function conversationApp(history: readonly Anthropic.MessageParam[], current: string): string {
+  const content = history[0]?.content;
+  const block = Array.isArray(content) ? content[0] : undefined;
+  return (block?.type === 'text' ? /^The user is in the app "([a-z0-9-]{1,64})"/m.exec(block.text)?.[1] : undefined) ?? current;
+}
+
 export const textOf = (message: Anthropic.Message) =>
   message.content
     .filter((b): b is Anthropic.TextBlock => b.type === 'text')
@@ -344,7 +354,7 @@ export function createChatRouter(deps: ChatDeps): Router {
         caller: deps.caller,
         hub: isOwner ? deps.hub : openAppsView(deps.hub),
         request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
-        firstApp: context.app,
+        firstApp: conversationApp(history, context.app),
         signal: gone,
         context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell', userTokenLimit: limitFor(user) },
         approve: async (tool, _input, id) => {

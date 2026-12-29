@@ -379,3 +379,24 @@ test('an abort during a read ends the turn, and the history to keep does not hol
   assert.equal(requests.length, 1);
   assert.equal((kept.at(-1)!.content as Anthropic.ToolResultBlockParam[])[0]!.is_error, true);
 });
+
+test('each step caches the prompt for the next one, over an unchanged prefix (#111)', async () => {
+  const tool = { name: 'read', app: 'x-app', tool: 'read', description: '', inputSchema: {}, scope: 'x-app:read', annotations: { readOnlyHint: true, destructiveHint: false } };
+  const hub: ToolSource = { list: () => [tool], get: () => tool, call: async () => 'data' };
+  const useTool = (id: string) => message({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: 'read', input: {}, caller: { type: 'direct' } } as Anthropic.ToolUseBlock] });
+  const { client, requests } = fakeClient([useTool('t1'), useTool('t2'), message({}), message({})]);
+  const caller = new ClaudeCaller({ client, db: fakeDb().db, monthlyTokenLimit: 100_000 });
+  const run = (source: ToolSource) => runToolLoop({ caller, hub: source, request: { ...params, system: 'Be brief.' }, context: { client: 'ai-shell' }, approve: async () => false, maxRequests: 3 });
+  await run(hub);
+  const cache = { type: 'ephemeral' };
+  assert.deepEqual(requests.map((r) => r.cache_control), [cache, cache, undefined], 'the last allowed step has no next one');
+  for (const [i, request] of requests.entries()) {
+    assert.deepEqual(request.system, [{ type: 'text', text: 'Be brief.', cache_control: cache }]);
+    assert.deepEqual(request.tools, requests[0]!.tools);
+    if (i > 0) assert.deepEqual(request.messages.slice(0, requests[i - 1]!.messages.length), requests[i - 1]!.messages);
+  }
+
+  // Without tools there is no second step, so nothing pays for a cache write.
+  await run({ ...hub, list: () => [] });
+  assert.deepEqual([requests[3]!.cache_control, requests[3]!.system], [undefined, 'Be brief.']);
+});

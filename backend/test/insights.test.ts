@@ -104,7 +104,7 @@ test('a job sees only its own app read tools, stores one insight, and does not r
     assert.deepEqual(appView(s.hub, 'study-log').list(), []);
     assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'created');
     assert.deepEqual((s.requests[0]!.tools as Anthropic.Tool[]).map((t) => t.name), ['workout_memo__list_workouts']);
-    assert.match(String(s.requests[0]!.system), /at most 150 words/); // half of the weekly review on pace
+    assert.match(JSON.stringify(s.requests[0]!.system), /at most 150 words/); // half of the weekly review on pace
     assert.equal(s.app.state.calls.find((c) => c.tool === 'list_workouts')?.caller.client, 'insights');
     assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'exists');
     assert.equal(s.requests.length, 2);

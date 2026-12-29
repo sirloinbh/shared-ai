@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 
 import { createApp } from '../src/app.js';
 import { ChatStore } from '../src/chat-store.js';
-import { allowedOrigin, type ChatDeps, todayInSeoul } from '../src/chat.js';
+import { allowedOrigin, type ChatDeps, conversationApp, todayInSeoul, userTurn } from '../src/chat.js';
 import { ClaudeCaller, type MessagesClient } from '../src/claude.js';
 import { type Db, MIGRATIONS } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
@@ -251,7 +251,7 @@ test('a read tool streams tool_call, tool_result, text and done, and the history
     assert.match(where!.text, /"workout-memo" on the page "\/workouts"/);
     assert.match(where!.text, /Today is 2026-11-21 \(Saturday\) in the user's time zone, Asia\/Seoul/, 'the turn carries today in Seoul, not the UTC date (#35)');
     assert.equal(said!.text, 'hi');
-    assert.match(String(s.requests[0]!.system), /use the tools of that app and do not read or change another app's data/, 'the prompt keeps the request in the current app (#916)');
+    assert.match(JSON.stringify(s.requests[0]!.system), /use the tools of that app and do not read or change another app's data/, 'the prompt keeps the request in the current app (#916)');
     const saved = s.db.conversations.get('11111111-1111-4111-8111-111111111111')!.messages as unknown[];
     assert.equal(saved.length, 4, 'user, assistant, tool result, assistant');
     assert.equal(s.db.usage.length, 2, 'one ai_usage row per Claude request');
@@ -362,8 +362,8 @@ test('turns from other pages and days send the same system prompt, and no thinki
     now = new Date('2026-11-25T03:00:00Z');
     await (await post(s, '/api/chat', { conversationId: '11111111-1111-4111-8111-111111111111', messages: [{ role: 'user', content: 'and now?' }], context: { app: 'money-ledger', page: '/budget' } })).text();
     const [first, step, second] = s.requests;
-    assert.equal(second!.system, first!.system);
-    assert.doesNotMatch(String(first!.system), /2026|workout-memo/);
+    assert.deepEqual(second!.system, first!.system);
+    assert.doesNotMatch(JSON.stringify(first!.system), /2026|workout-memo/);
     // The first turn is replayed as it was sent, with its own date and page.
     assert.deepEqual(second!.messages[0], first!.messages[0]);
     assert.match(JSON.stringify(second!.messages.at(-1)), /2026-11-25.*money-ledger.*and now\?/);
@@ -904,4 +904,12 @@ test('a change that waits for Allow when the stream closes is refused, and Claud
   } finally {
     await s.close();
   }
+});
+
+test('the tools of the app a conversation began in stay first when the user moves to another app (#111)', () => {
+  const now = new Date('2026-11-20T16:30:00Z');
+  const history = [userTurn({ app: 'study-log', page: '/' }, now, 'hi'), { role: 'assistant' as const, content: 'Hello' }, userTurn({ app: 'money-ledger', page: '/' }, now, 'and now?')];
+  assert.equal(conversationApp(history, 'workout-memo'), 'study-log');
+  assert.equal(conversationApp([], 'workout-memo'), 'workout-memo');
+  assert.equal(conversationApp([{ role: 'user', content: 'a history without the block' }], 'workout-memo'), 'workout-memo');
 });
