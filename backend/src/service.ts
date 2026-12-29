@@ -18,13 +18,13 @@ import express, { type ErrorRequestHandler, type Request, type Response, Router 
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
-import { CHAT_MAX_TOKENS, chatBodySchema, summaryOf, systemPrompt, textOf, unfinished } from './chat.js';
+import { CHAT_MAX_TOKENS, chatBodySchema, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
 import type { ChatStore } from './chat-store.js';
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { logError } from './log.js';
-import { openAppsView, runToolLoop, type ToolSource, type TurnProgress } from './loop.js';
+import { openAppsView, runToolLoop, type ToolSource, type TurnProgress, withoutThinking } from './loop.js';
 import { openToAll } from './apps.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
 import type { Insight } from './insights.js';
@@ -69,6 +69,8 @@ const MAX_PROMPT_CHARS = 60_000;
 /** JSON body of /service/chat: 60,000 characters of 3 bytes each (Korean), plus escapes and the other fields. */
 const CHAT_BODY_KB = 256;
 const BODY_KB = 32;
+/** Seconds a caller should wait when an app does not answer: a restart takes less, and the hub reads the lists every 3 minutes. */
+const APP_RETRY_SECONDS = '60';
 const ServiceBodySchema = chatBodySchema(MAX_PROMPT_CHARS);
 
 /** The 400 text for a chat body: the first wrong field, with the limit when it is too long. Never the value. */
@@ -189,7 +191,15 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       return reply(acting.status, { error: acting.error });
     }
     const tool = deps.hub.get(name);
-    if (!tool) return reply(404, { error: `Unknown tool ${name}` });
+    if (!tool) {
+      const down = deps.hub.downApp(name);
+      if (!down) return reply(404, { error: `Unknown tool ${name}` });
+      // The same limits as for a live app, so the answer tells nobody about an app they may not use.
+      if (acting.owner !== deps.owner && !openToAll(down)) return refuse('owner_only', { error: `Tool ${name} is not available to this user` });
+      if (caller.apps !== null && !caller.apps.includes(down)) return refuse('not_available', { error: `Tool ${name} is not available to this caller` });
+      res.set('Retry-After', APP_RETRY_SECONDS);
+      return reply(503, { error: `${down} is not answering now. Try again in a few minutes.` });
+    }
     // A write tool runs only when it is on this caller's write list; every other tool that changes data is refused.
     const write = !tool.annotations.readOnlyHint || !tool.scope.endsWith(':read');
     if (acting.owner !== deps.owner && !openToAll(tool.app)) return refuse('owner_only', { error: `Tool ${name} is not available to this user` });
@@ -201,6 +211,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       const result = write ? await deps.hub.call(name, input ?? {}, { ...context, scopes: [tool.scope] }) : await viewFor(deps.hub, caller).call(name, input ?? {}, context);
       return reply(200, { result });
     } catch (err) {
+      // Not for a change that may have been made: trying again could make it twice.
+      if (err instanceof ToolCallError && err.status === 503 && !err.outcomeUnknown) res.set('Retry-After', APP_RETRY_SECONDS);
       if (err instanceof ToolCallError) return reply(err.status >= 400 && err.status < 600 ? err.status : 502, { error: err.message });
       logError('service_tool_failed', err, { caller: caller.name, tool: name });
       return reply(500, { error: 'The tool call failed' });
@@ -311,12 +323,14 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     const stored = data.conversationId !== undefined;
     const conversationId = data.conversationId ?? newId();
     let history: Anthropic.MessageParam[] = [];
+    let full = false;
     if (stored) {
       const loaded = await deps.store.load(conversationId, acting.owner);
       if (!loaded) return void (note(caller.name, 'chat', 404), res.status(404).json({ error: 'Unknown conversation' }));
       history = loaded;
+      full = await claude.conversationFull(conversationId);
     }
-    if (history.length >= 80) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is too long: start a new one' }));
+    if (full || history.length >= 80) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is too long: start a new one' }));
     if (busy.has(conversationId)) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is still answering' }));
     busy.add(conversationId);
 
@@ -337,7 +351,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       const { messages, stopReason } = await runToolLoop({
         caller: claude,
         hub: viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
-        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
+        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
         firstApp: context.app,
         // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.
         context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, page: context.page, client: `service:${caller.name}` },
@@ -361,7 +375,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       // Only read tools run here, so there is no change to warn about.
       if (stored) await deps.store.saveFailedTurn(conversationId, acting.owner, progress);
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
-      if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, message: 'The monthly AI limit is reached. It resets at the start of next month.' });
+      if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, resetsAt: err.resetsAt.toISOString(), message: limitMessage(err) });
       else {
         logError('service_chat_turn_failed', err, { caller: caller.name });
         send({ type: 'error', message: 'The assistant could not answer. Try again.' });

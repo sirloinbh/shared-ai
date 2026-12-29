@@ -1,5 +1,5 @@
 // Scheduled insights for each app (#92, project-standards #1718). A job reads one app through that app's read-only tools
-// and writes a short insight for a period: yesterday (from 07:00 Asia/Seoul), the past week (from Sunday 20:00), or the
+// and writes a short insight for a period: yesterday (from 07:00 Asia/Seoul), the past week (from Sunday 20:00, until Wednesday 20:00 when it was missed), or the
 // past month (from 09:00 on the 1st), the same times as the reviews. One row per job and period: a stored row stops a
 // second run. A job whose app serves no read tool is skipped. The pace of the credit cycle (pace.ts, ADR-0036) picks the
 // model and the length; with the usable credit spent, the jobs pause. home reads new insights through
@@ -10,7 +10,7 @@ import type { HubTool, ToolHub } from './hub.js';
 import type { ToolSource } from './loop.js';
 import type { CreditCycle, Period } from './pace.js';
 import { type Range, reviewRange } from './period-review.js';
-import { attemptsUsed, MAX_ATTEMPTS, runAndStore, type RunResult } from './scheduled-run.js';
+import { Attempts, runAndStore, type RunResult } from './scheduled-run.js';
 import { readOnlyView, reviewWeek } from './weekly-review.js';
 
 export type InsightJob = { id: string; app: string; period: Period; title: string; ask: string };
@@ -95,11 +95,13 @@ export async function runInsight(deps: InsightDeps, job: InsightJob, now = new D
 
 const MAX_INSIGHTS = 100;
 
-/** Insights created after `since` (oldest first, at most 100), of `apps` only unless null, for home to store and send. */
+/** Insights created after `since` (oldest first, at most 100), of `apps` only unless null, for home to store and send.
+ * `createdAt` goes out in milliseconds and comes back as `since`, but the column holds microseconds: compare in milliseconds,
+ * or the newest insight is "after" its own createdAt and comes back on every poll (#122). */
 export async function insightsSince(db: Db, since: Date, apps: readonly string[] | null): Promise<Insight[]> {
   const { rows } = await db.query<{ job: string; app: string; period: Period; period_start: string; period_end: string; title: string; body: string; model: string; created_at: Date | string }>(
     `select job, app, period, to_char(period_start, 'YYYY-MM-DD') as period_start, to_char(period_end, 'YYYY-MM-DD') as period_end, title, body, model, created_at
-       from insights where created_at > $1 and ($2::text[] is null or app = any($2)) order by created_at limit ${MAX_INSIGHTS}`,
+       from insights where date_trunc('milliseconds', created_at) > $1 and ($2::text[] is null or app = any($2)) order by created_at, job, period_start limit ${MAX_INSIGHTS}`,
     [since, apps],
   );
   return rows.map((r) => ({ job: r.job, app: r.app, period: r.period, start: r.period_start, end: r.period_end, title: r.title, body: r.body, model: r.model, createdAt: new Date(r.created_at).toISOString() }));
@@ -107,7 +109,7 @@ export async function insightsSince(db: Db, since: Date, apps: readonly string[]
 
 /** Checks every `intervalMs` (default 10 minutes) and runs each due job once, one after another; a failing job at most 3 times. */
 export function startInsightScheduler(deps: InsightDeps, options: { intervalMs?: number; now?: () => Date; jobs?: readonly InsightJob[] } = {}) {
-  const attempts = new Map<string, number>();
+  const attempts = new Attempts();
   let running = false;
   const tick = async () => {
     if (running) return;
@@ -117,10 +119,11 @@ export function startInsightScheduler(deps: InsightDeps, options: { intervalMs?:
       for (const job of options.jobs ?? INSIGHT_JOBS) {
         const range = insightRange(job.period, now);
         const key = range && `${job.id}:${range.start}`;
-        if (!key || (attempts.get(key) ?? 0) >= MAX_ATTEMPTS) continue;
+        if (!key || !attempts.due(key, now)) continue;
         const result = await runInsight(deps, job, now);
-        attempts.set(key, (attempts.get(key) ?? 0) + attemptsUsed(result));
-        if (result === 'paused' || result === 'budget') break; // The rest would pause too; try again next tick.
+        attempts.record(key, result, now);
+        // The rest would most likely end the same way; go on with the next tick.
+        if (result === 'paused' || result === 'budget' || result === 'unreachable') break;
       }
     } finally {
       running = false;

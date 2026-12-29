@@ -44,6 +44,11 @@ function fakeDb(usedTokens = 0, userTokens: Record<string, number> = {}) {
         return { rows: [] as R[] };
       }
       if (/where user_id = \$1/.test(text)) return { rows: [{ total: String(userTokens[values[0] as string] ?? 0) }] as R[] };
+      // values: conversation at 0, input tokens at 4, cache read and write at 6 and 7, error code at 11.
+      if (/from ai_usage where conversation_id = \$1/.test(text)) {
+        const last = usage.filter((r) => r[0] === values[0] && r[11] === null).at(-1);
+        return { rows: (last ? [{ tokens: String(Number(last[4]) + Number(last[6]) + Number(last[7])) }] : []) as R[] };
+      }
       if (/sum\(input_tokens/.test(text)) return { rows: [{ total: String(usedTokens) }] as R[] };
       throw new Error(`unexpected query: ${text}`);
     },
@@ -68,7 +73,7 @@ const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use
 
 type Setup = { base: string; app: Awaited<ReturnType<typeof startFakeApp>>; requests: Anthropic.MessageCreateParamsNonStreaming[]; db: ReturnType<typeof fakeDb>; close: () => Promise<void> };
 
-async function setup(options: { appName?: string; answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; maxConcurrent?: number; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
+async function setup(options: { appName?: string; answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; maxConcurrent?: number; now?: () => Date; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const appName = options.appName ?? 'workout-memo';
@@ -108,7 +113,7 @@ async function setup(options: { appName?: string; answers?: Anthropic.Message[];
     // The same ID each time, unless turns run side by side.
     newId: options.maxConcurrent ? randomUUID : () => '11111111-1111-4111-8111-111111111111',
     // 01:30 on 2026-11-21 in Seoul, still 2026-11-20 in UTC.
-    now: () => new Date('2026-11-20T16:30:00Z'),
+    now: options.now ?? (() => new Date('2026-11-20T16:30:00Z')),
   };
   const server = createApp({ ping: async () => {}, apps: () => hub.apps(), chat: deps }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -242,9 +247,11 @@ test('a read tool streams tool_call, tool_result, text and done, and the history
     assert.equal(events[3]!.ok, true);
     assert.equal(events[5]!.conversationId, '11111111-1111-4111-8111-111111111111');
     assert.equal(s.app.state.calls[0]?.caller.client, 'ai-shell');
-    assert.match(String(s.requests[0]!.system), /"workout-memo" on the page "\/workouts"/);
-    assert.match(String(s.requests[0]!.system), /Today is 2026-11-21 \(Saturday\) in the user's time zone, Asia\/Seoul/, 'the prompt carries today in Seoul, not the UTC date (#35)');
-    assert.match(String(s.requests[0]!.system), /use the tools of "workout-memo" and do not read or change another app's data/, 'the prompt keeps the request in the current app (#916)');
+    const [where, said] = s.requests[0]!.messages[0]!.content as Anthropic.TextBlockParam[];
+    assert.match(where!.text, /"workout-memo" on the page "\/workouts"/);
+    assert.match(where!.text, /Today is 2026-11-21 \(Saturday\) in the user's time zone, Asia\/Seoul/, 'the turn carries today in Seoul, not the UTC date (#35)');
+    assert.equal(said!.text, 'hi');
+    assert.match(String(s.requests[0]!.system), /use the tools of that app and do not read or change another app's data/, 'the prompt keeps the request in the current app (#916)');
     const saved = s.db.conversations.get('11111111-1111-4111-8111-111111111111')!.messages as unknown[];
     assert.equal(saved.length, 4, 'user, assistant, tool result, assistant');
     assert.equal(s.db.usage.length, 2, 'one ai_usage row per Claude request');
@@ -321,7 +328,9 @@ test('a reached monthly limit is sent as a limit event and no Claude request is 
       events.map((e) => e.type),
       ['start', 'limit'],
     );
-    assert.match(String(events.find((e) => e.type === 'limit')!.message), /monthly/i);
+    const limit = events.find((e) => e.type === 'limit')!;
+    assert.match(String(limit.message), /^The monthly AI limit is reached\. It resets on \w+ 1, \d{4}\.$/);
+    assert.match(String(limit.resetsAt), /-01T00:00:00\.000Z$/);
     assert.equal(s.requests.length, 0);
   } finally {
     await s.close();
@@ -339,6 +348,28 @@ test('a conversation is stored for its owner and loads for no one else', async (
     assert.equal(events.at(-1)!.type, 'done');
     // The store only loads a conversation for its owner.
     assert.equal(await new ChatStore(s.db.db).load('11111111-1111-4111-8111-111111111111', 'someone-else'), null);
+  } finally {
+    await s.close();
+  }
+});
+
+test('turns from other pages and days send the same system prompt, and no thinking of earlier turns (#113)', async () => {
+  const thinking = { type: 'thinking', thinking: 'hm', signature: 'sig' } as Anthropic.ContentBlock;
+  let now = new Date('2026-11-20T16:30:00Z');
+  const s = await setup({ now: () => now, answers: [claudeMessage([thinking, toolUse('t1', 'workout_memo__list_workouts', {})], 'tool_use'), claudeMessage([thinking, text('One.')]), claudeMessage([text('Two.')])] });
+  try {
+    await (await post(s, '/api/chat', BODY)).text();
+    now = new Date('2026-11-25T03:00:00Z');
+    await (await post(s, '/api/chat', { conversationId: '11111111-1111-4111-8111-111111111111', messages: [{ role: 'user', content: 'and now?' }], context: { app: 'money-ledger', page: '/budget' } })).text();
+    const [first, step, second] = s.requests;
+    assert.equal(second!.system, first!.system);
+    assert.doesNotMatch(String(first!.system), /2026|workout-memo/);
+    // The first turn is replayed as it was sent, with its own date and page.
+    assert.deepEqual(second!.messages[0], first!.messages[0]);
+    assert.match(JSON.stringify(second!.messages.at(-1)), /2026-11-25.*money-ledger.*and now\?/);
+    assert.match(JSON.stringify(step!.messages), /"thinking"/, 'within a turn the thinking stays');
+    assert.doesNotMatch(JSON.stringify(second!.messages), /"thinking"/);
+    assert.deepEqual(second!.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant', 'user']);
   } finally {
     await s.close();
   }
@@ -676,7 +707,7 @@ test('a turn that fails after an approved write keeps the write in the history a
     await (await post(s, '/api/chat', { ...BODY, conversationId: CONVERSATION })).text();
     const next = s.requests.at(-1)!.messages;
     assert.deepEqual(next.slice(0, 3), saved);
-    assert.deepEqual(next[3], { role: 'user', content: 'hi' });
+    assert.equal((next[3]!.content as Anthropic.TextBlockParam[])[1]?.text, 'hi');
     assertPaired(next);
     assert.equal(s.app.state.calls.length, 1, 'the write ran once');
   } finally {
@@ -745,6 +776,24 @@ test('an answer that was cut off or refused is shown and marked on done, and the
   }
 });
 
+test('a conversation whose last request was too large takes no new turn, like one with too many messages (#117)', async () => {
+  const big = claudeMessage([text('Long.')]);
+  // 5,000 + 140,000 + 5,001 input tokens; the budget of the fake is not reached because its sum is fixed.
+  big.usage = { ...big.usage, input_tokens: 5_000, cache_read_input_tokens: 140_000, cache_creation_input_tokens: 5_001 };
+  const s = await setup({ answers: [claudeMessage([text('Short.')]), big] });
+  const next = { ...BODY, conversationId: '11111111-1111-4111-8111-111111111111' };
+  try {
+    await (await post(s, '/api/chat', BODY)).text();
+    assert.match(await (await post(s, '/api/chat', next)).text(), /"type":"done"/);
+    const refused = await post(s, '/api/chat', next);
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { error: 'This conversation is too long: start a new one' });
+    assert.equal(s.requests.length, 2);
+  } finally {
+    await s.close();
+  }
+});
+
 test('a failed turn writes one line the daily report counts, without the prompt or the error text (#124)', async (t) => {
   const logged = t.mock.method(console, 'error', () => {});
   const s = await setup({ answers: [] });
@@ -772,6 +821,24 @@ test('an error no route caught is a JSON 500 with one error line; a bad body kee
     assert.deepEqual([res.status, await res.json()], [500, { error: 'Internal error' }]);
     const { time: _time, ...line } = JSON.parse(String(logged.mock.calls[0]!.arguments[0])) as Record<string, unknown>;
     assert.deepEqual(line, { level: 'error', event: 'request_error', method: 'POST', path: '/api/chat', error: 'TypeError' });
+  } finally {
+    await s.close();
+  }
+});
+
+test('a body that is too large is a 413 that names the limit; a failing store is a JSON 500 with one line and no content (#120)', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const s = await setup();
+  try {
+    const large = await post(s, '/api/chat', { ...BODY, messages: [{ role: 'user', content: 'a'.repeat(40_000) }] });
+    assert.deepEqual([large.status, await large.json()], [413, { error: 'The request body must be at most 32 kB' }]);
+    assert.equal(logged.mock.callCount(), 0);
+    s.db.db.query = async () => Promise.reject(new Error('connection lost near "secret words"'));
+    const res = await post(s, '/api/chat', { ...BODY, messages: [{ role: 'user', content: 'secret words' }], conversationId: randomUUID() });
+    assert.deepEqual([res.status, await res.json()], [500, { error: 'Internal error' }]);
+    assert.equal(logged.mock.callCount(), 1);
+    assert.doesNotMatch(String(logged.mock.calls[0]!.arguments[0]), /secret words/);
+    assert.equal(s.requests.length, 0);
   } finally {
     await s.close();
   }

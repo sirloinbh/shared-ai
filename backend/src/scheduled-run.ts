@@ -2,7 +2,7 @@
 // for a period and store the text only when Claude finished it (#109). A stored row stops a second run, so a cut-off
 // answer must never be stored.
 import { CHAT_MAX_TOKENS, textOf } from './chat.js';
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { BudgetExceededError, type ClaudeCaller, errorCode } from './claude.js';
 import type { Db } from './db.js';
 import { logError } from './log.js';
 import { runToolLoop, type ToolSource } from './loop.js';
@@ -10,8 +10,11 @@ import { type CreditCycle, currentPlan, type Period, type Plan } from './pace.js
 
 export type ScheduledDeps = { db: Db; caller: ClaudeCaller | undefined; model: string; credit?: CreditCycle | undefined; log?: (line: string) => void };
 
-/** `unfinished`: Claude answered, but the answer was cut off, refused or still asked for a tool. Nothing is stored. */
-export type RunResult = 'created' | 'exists' | 'no-claude' | 'no-tools' | 'empty' | 'unfinished' | 'paused' | 'budget' | 'failed';
+/**
+ * `unfinished`: Claude answered, but the answer was cut off, refused or still asked for a tool. Nothing is stored.
+ * `unreachable`: it failed before Claude gave any answer, so it cost nothing (#112); `failed` is every other failure.
+ */
+export type RunResult = 'created' | 'exists' | 'no-claude' | 'no-tools' | 'empty' | 'unfinished' | 'paused' | 'budget' | 'unreachable' | 'failed';
 
 export type ScheduledRun = {
   /** For log lines, for example `weekly review`. */
@@ -28,6 +31,7 @@ export type ScheduledRun = {
 /** Runs one job for its period, once. Never throws. */
 export async function runAndStore(deps: ScheduledDeps, run: ScheduledRun, now: Date): Promise<RunResult> {
   if (!deps.caller) return 'no-claude';
+  let answers = 0;
   try {
     if (await run.exists()) return 'exists';
     if (run.hub.list().length === 0) return 'no-tools';
@@ -42,6 +46,7 @@ export async function runAndStore(deps: ScheduledDeps, run: ScheduledRun, now: D
       context: run.context,
       approve: () => Promise.resolve(false),
       maxRequests: plan.maxRequests,
+      hooks: { onMessage: () => void (answers += 1) },
     });
     const body = textOf(message).trim();
     if (stopReason !== 'end_turn' || !body) {
@@ -53,19 +58,48 @@ export async function runAndStore(deps: ScheduledDeps, run: ScheduledRun, now: D
   } catch (err) {
     if (err instanceof BudgetExceededError) return 'budget';
     logError('job_failed', err, { job: run.label }, deps.log);
-    return 'failed';
+    return costNothing(err, answers) ? 'unreachable' : 'failed';
   }
 }
 
-/** A period is tried until its attempts reach this, per process. */
-export const MAX_ATTEMPTS = 3;
-
 /**
- * What a result adds to the attempts of its period. A failure may be over in a moment, so it is tried three times. A run
- * that ended without a usable answer paid for the whole loop and is likely to end the same way, so it is tried twice.
+ * A failure that cost nothing and may pass: Claude gave no answer in this run, and the reason was not a timeout (Claude
+ * may have worked on it) or a request it refuses each time (a 4xx other than 429).
  */
-export function attemptsUsed(result: RunResult | 'too-early'): number {
-  if (result === 'created' || result === 'exists') return MAX_ATTEMPTS;
-  if (result === 'empty' || result === 'unfinished') return 2;
-  return result === 'failed' ? 1 : 0;
+function costNothing(err: unknown, answers: number): boolean {
+  if (answers > 0) return false;
+  const code = errorCode(err);
+  return code !== 'timeout' && (code === 'http_429' || !/^http_4/.test(code));
+}
+
+/** A period is tried until its attempts reach this, per process. */
+const MAX_ATTEMPTS = 3;
+/** The wait after the first failure that cost nothing. It doubles each time, up to the longest one. */
+const FIRST_RETRY_MS = 5 * 60_000;
+const LONGEST_RETRY_MS = 6 * 3_600_000;
+
+/** What one scheduler tried so far, by period (and job), in memory: a restart starts from zero. */
+export class Attempts {
+  private readonly periods = new Map<string, { used: number; free: number; retryAt: number }>();
+
+  /** True while the period has attempts left and is not waiting after a failure. */
+  due(key: string, now: Date): boolean {
+    const p = this.periods.get(key);
+    return !p || (p.used < MAX_ATTEMPTS && now.getTime() >= p.retryAt);
+  }
+
+  /**
+   * Counts a result. A failure may be over in a moment, so it is tried three times. A run that ended without a usable
+   * answer paid for the whole loop and is likely to end the same way, so it is tried twice. A failure that cost nothing
+   * is not counted but waits longer each time (#112). `paused` and `budget` are tried again on every tick, because the
+   * pace and the budget can change within the period.
+   */
+  record(key: string, result: RunResult | 'too-early', now: Date): void {
+    const p = this.periods.get(key) ?? { used: 0, free: 0, retryAt: 0 };
+    if (result === 'created' || result === 'exists') p.used = MAX_ATTEMPTS;
+    else if (result === 'empty' || result === 'unfinished') p.used += 2;
+    else if (result === 'failed') p.used += 1;
+    else if (result === 'unreachable') p.retryAt = now.getTime() + Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** p.free++);
+    this.periods.set(key, p);
+  }
 }

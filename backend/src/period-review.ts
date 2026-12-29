@@ -7,7 +7,7 @@ import type { ClaudeCaller } from './claude.js';
 import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
 import type { CreditCycle } from './pace.js';
-import { attemptsUsed, MAX_ATTEMPTS, runAndStore, type RunResult } from './scheduled-run.js';
+import { Attempts, runAndStore, type RunResult } from './scheduled-run.js';
 import { readOnlyView } from './weekly-review.js';
 
 export type StoredPeriod = 'day' | 'month';
@@ -105,7 +105,7 @@ export async function latestPeriodReview(db: Db, period: StoredPeriod): Promise<
  * that failed is tried at most three times by this process, so a broken request cannot spend the credit in a loop.
  */
 export function startPeriodReviewScheduler(deps: PeriodReviewDeps, options: { intervalMs?: number; now?: () => Date } = {}) {
-  const attempts = new Map<string, number>();
+  const attempts = new Attempts();
   let running = false;
   const tick = async () => {
     if (running) return;
@@ -115,10 +115,8 @@ export function startPeriodReviewScheduler(deps: PeriodReviewDeps, options: { in
       for (const period of ['day', 'month'] as const) {
         const range = reviewRange(period, now);
         const key = range && `${period}:${range.start}`;
-        if (!key || (attempts.get(key) ?? 0) >= MAX_ATTEMPTS) continue;
-        const result = await runPeriodReview(deps, period, now);
-        attempts.set(key, (attempts.get(key) ?? 0) + attemptsUsed(result));
-        // 'paused' and 'budget' are tried again on later ticks: the pace can change within the cycle.
+        if (!key || !attempts.due(key, now)) continue;
+        attempts.record(key, await runPeriodReview(deps, period, now), now);
       }
     } finally {
       running = false;
