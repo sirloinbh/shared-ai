@@ -54,7 +54,7 @@ export type FakeCall = { tool: string; caller: ReturnType<typeof callerOf>; inpu
 
 /** Serves a fake app on a free port. `tools` and `down` can change while it runs. */
 export async function startFakeApp(app: string, publicKey: KeyObject, tools: unknown[] = WORKOUT_TOOLS) {
-  const state = { tools, down: false, calls: [] as FakeCall[], lists: [] as ReturnType<typeof callerOf>[] };
+  const state = { tools, down: false, /** Answer every request with this status. */ refuse: undefined as number | undefined, calls: [] as FakeCall[], lists: [] as ReturnType<typeof callerOf>[] };
   const server = express();
   server.use(express.json());
   const seen = createSeenTokens();
@@ -72,6 +72,7 @@ export async function startFakeApp(app: string, publicKey: KeyObject, tools: unk
     else res.status(500).json({ error: 'Internal error' });
   };
   server.use((_req, res, next) => (state.down ? void res.status(503).json({ error: 'down' }) : next()));
+  server.use((_req, res, next) => (state.refuse ? void res.status(state.refuse).json({ error: 'refused' }) : next()));
   server.get('/internal/tools', (req, res) => {
     try {
       state.lists.push(callerOf(check(req, LIST_TOOL)));

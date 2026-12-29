@@ -109,6 +109,7 @@ async function setup(options: { appName?: string; callers?: string; answers?: An
   return {
     db,
     app,
+    hub,
     requests,
     logs,
     post,
@@ -227,6 +228,39 @@ test('an app error keeps its status and message', async () => {
     s.app.state.down = true;
     const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
     assert.equal(res.status, 503);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a tool of an app that is down is 503 with Retry-After, and only for a caller who may use the app (#119)', async () => {
+  const s = await setup({ callers: `dev-career-portfolio:${TOKEN},b-app:${OTHER}:cert-manager` });
+  const path = '/api/service/tools/workout_memo__list_workouts';
+  try {
+    s.app.state.down = true;
+    // The list still names the tool: the call itself fails.
+    const failed = await s.post(path, { input: {} });
+    assert.deepEqual([failed.status, failed.headers.get('retry-after')], [503, '60']);
+    await s.hub.refresh();
+    const down = await s.post(path, { input: {} });
+    assert.deepEqual([down.status, down.headers.get('retry-after')], [503, '60']);
+    assert.match(((await down.json()) as { error: string }).error, /^workout-memo is not answering now/);
+    assert.equal((await s.post(path, { input: {} }, { authorization: `Bearer ${OTHER}` })).status, 403);
+    assert.equal((await s.post('/api/service/tools/no_such_app__list_things', { input: {} })).status, 404);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an app that refuses shared-ai is a 502 that names the app, not the caller\'s 401 (#119)', async () => {
+  const s = await setup();
+  try {
+    for (const status of [401, 403]) {
+      s.app.state.refuse = status;
+      const res = await s.post('/api/service/tools/workout_memo__list_workouts', { input: {} });
+      assert.equal(res.status, 502);
+      assert.match(((await res.json()) as { error: string }).error, /^workout-memo refused the call from shared-ai: /);
+    }
   } finally {
     await s.close();
   }
