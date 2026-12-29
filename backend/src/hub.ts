@@ -24,13 +24,18 @@ export type CallContext = { client: string; scopes?: readonly string[]; /** Who 
 
 export class ToolCallError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The app may have made the change although no answer arrived (a write that timed out or lost its connection). */
+  readonly outcomeUnknown: boolean;
+  constructor(status: number, message: string, outcomeUnknown = false) {
     super(message);
     this.status = status;
+    this.outcomeUnknown = outcomeUnknown;
   }
 }
 
 const APP_TOOL_NAME = /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/;
+// Connection errors that mean the request never reached the app, so a write cannot have run.
+const NOT_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
 const LIST_TIMEOUT_MS = 5_000;
 const CALL_TIMEOUT_MS = 30_000;
 // The scope string an app sends for each tool: `<app>:read` or `<app>:write`.
@@ -174,6 +179,10 @@ export class ToolHub {
         signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       });
     } catch (err) {
+      const code = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
+      if (!tool.annotations.readOnlyHint && !NOT_SENT.has(String(code))) {
+        throw new ToolCallError(503, `${app.name} did not answer, so it is unknown whether the change was made. Check the data before trying again.`, true);
+      }
       throw new ToolCallError(503, `${app.name} did not answer: ${err instanceof Error ? err.message : String(err)}`);
     }
     const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;

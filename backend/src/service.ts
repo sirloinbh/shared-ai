@@ -23,7 +23,7 @@ import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
-import { openAppsView, runToolLoop, type ToolSource } from './loop.js';
+import { openAppsView, runToolLoop, type ToolSource, type TurnProgress } from './loop.js';
 import { openToAll } from './apps.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
 import type { Insight } from './insights.js';
@@ -307,6 +307,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       closed = true;
     });
 
+    let progress: TurnProgress | undefined;
     try {
       const { messages } = await runToolLoop({
         caller: claude,
@@ -324,11 +325,14 @@ export function createServiceRouter(deps: ServiceDeps): Router {
           },
           onToolCall: (use, tool) => send({ type: 'tool_call', id: use.id, app: tool.app, tool: tool.tool, input: use.input, readOnly: true, needsConfirmation: false }),
           onToolResult: (use, result) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: summaryOf(result) }),
+          onProgress: (p) => (progress = p),
         },
       });
       await deps.store.save(conversationId, acting.owner, messages);
       send({ type: 'done', conversationId });
     } catch (err) {
+      // Only read tools run here, so there is no change to warn about.
+      await deps.store.saveFailedTurn(conversationId, acting.owner, progress);
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
       if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, message: 'The monthly AI limit is reached. It resets at the start of next month.' });
       else {

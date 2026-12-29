@@ -19,7 +19,7 @@ import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { ChatStore } from './chat-store.js';
 import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
-import { openAppsView, runToolLoop } from './loop.js';
+import { openAppsView, runToolLoop, type TurnChange, type TurnProgress } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
 import type { SecurityEventSink } from './security-events.js';
 import { monthStart, userMonthTokens } from './usage.js';
@@ -107,6 +107,13 @@ export const textOf = (message: Anthropic.Message) =>
 export function summaryOf(result: Anthropic.ToolResultBlockParam): string {
   const text = typeof result.content === 'string' ? result.content : '';
   return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text;
+}
+
+/** The message of a turn that failed, with a warning when the turn changed data before it failed (#110). */
+export function failureMessage(message: string, change: TurnChange | undefined): string {
+  if (change === 'made') return `${message} A change was already made before this, so check it before you ask again.`;
+  if (change === 'unknown') return `${message} A change may already have been made before this, so check it before you ask again.`;
+  return message;
 }
 
 /**
@@ -276,6 +283,7 @@ export function createChatRouter(deps: ChatDeps): Router {
         pending.set(key, { owner: user.id, resolve, timer });
       });
     };
+    let progress: TurnProgress | undefined;
     try {
       const { messages } = await runToolLoop({
         caller: deps.caller,
@@ -297,18 +305,21 @@ export function createChatRouter(deps: ChatDeps): Router {
           onToolCall: (use, tool) =>
             send({ type: 'tool_call', id: use.id, app: tool.app, tool: tool.tool, input: use.input, readOnly: tool.annotations.readOnlyHint, needsConfirmation: !tool.annotations.readOnlyHint }),
           onToolResult: (use, result) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: summaryOf(result) }),
+          onProgress: (p) => (progress = p),
         },
       });
       await deps.store.save(conversationId, user.id, messages);
       send({ type: 'done', conversationId });
     } catch (err) {
+      await deps.store.saveFailedTurn(conversationId, user.id, progress);
+      const failed = (message: string) => failureMessage(message, progress?.change);
       if (err instanceof BudgetExceededError) {
         const own = err.scope === 'user';
         deps.events?.hit('ai.limit_reached', err.scope);
-        send({ type: 'limit', scope: err.scope, message: own ? 'You have used your monthly AI limit. It resets at the start of next month.' : 'The monthly AI limit is reached. It resets at the start of next month.' });
+        send({ type: 'limit', scope: err.scope, message: failed(own ? 'You have used your monthly AI limit. It resets at the start of next month.' : 'The monthly AI limit is reached. It resets at the start of next month.') });
       } else {
         console.error(`chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);
-        send({ type: 'error', message: 'The assistant could not answer. Try again.' });
+        send({ type: 'error', message: failed(progress?.change ? 'The assistant could not finish.' : 'The assistant could not answer. Try again.') });
       }
     } finally {
       clearInterval(keepAlive);

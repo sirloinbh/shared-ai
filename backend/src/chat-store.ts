@@ -3,6 +3,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 
 import type { Db } from './db.js';
+import type { TurnProgress } from './loop.js';
 
 export type Messages = Anthropic.MessageParam[];
 
@@ -24,5 +25,15 @@ export class ChatStore {
 
   async save(id: string, owner: string, messages: Messages): Promise<void> {
     await this.db.query('update chat_conversations set messages = $3::jsonb, updated_at = now() where id = $1 and owner = $2', [id, owner, JSON.stringify(messages)]);
+  }
+
+  /** Stores what a failed turn completed. Never throws: the turn's own error must still reach the client. */
+  async saveFailedTurn(id: string, owner: string, progress: TurnProgress | undefined): Promise<void> {
+    if (!progress) return;
+    try {
+      await this.save(id, owner, progress.messages);
+    } catch (err) {
+      console.error(`chat: history of a failed turn not saved (${err instanceof Error ? err.name : 'unknown'})`);
+    }
   }
 }

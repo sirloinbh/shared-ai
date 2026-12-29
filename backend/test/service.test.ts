@@ -37,7 +37,11 @@ function memoryDb(): Db {
         const row = conversations.get(values[0] as string);
         return { rows: (row && row.owner === values[1] ? [{ messages: row.messages }] : []) as R[] };
       }
-      if (/update chat_conversations/.test(text)) return { rows: [] as R[] };
+      if (/update chat_conversations/.test(text)) {
+        const row = conversations.get(values[0] as string);
+        if (row && row.owner === values[1]) row.messages = JSON.parse(values[2] as string);
+        return { rows: [] as R[] };
+      }
       if (/insert into ai_usage/.test(text)) return (usage.push(values), { rows: [] as R[] });
       // values: input tokens at 4, output at 5, client at 13.
       if (/where client = \$1/.test(text)) return { rows: [{ total: String(usage.filter((r) => r[13] === values[0]).reduce((n, r) => n + Number(r[4]) + Number(r[5]), 0)) }] as R[] };
@@ -548,6 +552,18 @@ test('one caller may run only so many chat turns at once', async () => {
     assert.equal((await s.post('/api/service/chat', BODY)).status, 200, 'the finished turn no longer counts');
   } finally {
     release();
+    await s.close();
+  }
+});
+
+test('a chat turn that fails after a tool round keeps the completed steps (#110)', async () => {
+  const s = await setup({ answers: [message([toolUse('t1', 'workout_memo__list_workouts', {})], 'tool_use')] });
+  try {
+    assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"error"/);
+    const saved = (await new ChatStore(s.db).load('11111111-1111-4111-8111-111111111111', OWNER)) ?? [];
+    assert.deepEqual(saved.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.equal((saved[2]!.content as Anthropic.ToolResultBlockParam[])[0]?.tool_use_id, 't1');
+  } finally {
     await s.close();
   }
 });

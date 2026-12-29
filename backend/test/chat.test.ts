@@ -605,3 +605,96 @@ test('quick capture, today and the weekly review lead to the consent page too', 
     server.close();
   }
 });
+
+/** Every tool_use has its tool_result in the next message, as the Messages API requires. */
+function assertPaired(messages: Anthropic.MessageParam[]) {
+  messages.forEach((m, i) => {
+    const blocks = typeof m.content === 'string' ? [] : m.content;
+    const uses = blocks.flatMap((b) => (b.type === 'tool_use' ? [b.id] : []));
+    if (uses.length === 0) return;
+    const next = messages[i + 1]?.content;
+    const results = Array.isArray(next) ? next.flatMap((b) => (b.type === 'tool_result' ? [b.tool_use_id] : [])) : [];
+    assert.deepEqual(results, uses, `message ${i}`);
+  });
+}
+
+const CONVERSATION = '11111111-1111-4111-8111-111111111111';
+
+/** Sends a turn, allows the write `t1` it asks for, and returns every event. */
+async function allowWrite(s: Setup) {
+  const first = await readUntil(await post(s, '/api/chat', BODY), (e) => e.type === 'tool_call');
+  assert.equal((await post(s, '/api/chat/confirm', { conversationId: CONVERSATION, callId: 't1', approve: true })).status, 204);
+  let raw = first.raw;
+  for (;;) {
+    const { done, value } = await first.reader.read();
+    if (done) break;
+    raw += first.decoder.decode(value, { stream: true });
+  }
+  return parse(raw);
+}
+
+test('a turn that fails after an approved write keeps the write in the history and says a change was made (#110)', async () => {
+  const s = await setup({ answers: [claudeMessage([toolUse('t1', 'workout_memo__add_workout', { date: '2026-11-18' })], 'tool_use')] });
+  try {
+    const events = await allowWrite(s);
+    assert.deepEqual(events.map((e) => e.type), ['start', 'tool_call', 'tool_result', 'error']);
+    assert.match(String(events.at(-1)!.message), /A change was already made/);
+    assert.doesNotMatch(String(events.at(-1)!.message), /Try again/);
+    const saved = s.db.conversations.get(CONVERSATION)!.messages as Anthropic.MessageParam[];
+    assert.deepEqual(saved.map((m) => m.role), ['user', 'assistant', 'user']);
+    assertPaired(saved);
+
+    // The next turn sends the kept steps back, so Claude knows the record exists.
+    await (await post(s, '/api/chat', { ...BODY, conversationId: CONVERSATION })).text();
+    const next = s.requests.at(-1)!.messages;
+    assert.deepEqual(next.slice(0, 3), saved);
+    assert.deepEqual(next[3], { role: 'user', content: 'hi' });
+    assertPaired(next);
+    assert.equal(s.app.state.calls.length, 1, 'the write ran once');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a budget stop after an approved write says so in the limit event (#110)', async () => {
+  const s = await setup({ answers: [claudeMessage([toolUse('t1', 'workout_memo__add_workout', { date: '2026-11-18' })], 'tool_use')] });
+  const query = s.db.db.query;
+  // The budget is used up as soon as the first request is recorded.
+  s.db.db.query = async <R>(sql: string, values?: unknown[]) =>
+    /sum\(input_tokens/.test(sql) && s.db.usage.length > 0 ? { rows: [{ total: '1000' }] as R[] } : query<R>(sql, values);
+  try {
+    const events = await allowWrite(s);
+    assert.equal(events.at(-1)!.type, 'limit');
+    assert.match(String(events.at(-1)!.message), /monthly AI limit is reached.*A change was already made/);
+    assertPaired(s.db.conversations.get(CONVERSATION)!.messages as Anthropic.MessageParam[]);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a turn that fails after only reads or a refused write does not claim a change (#110)', async () => {
+  for (const answer of [toolUse('t1', 'workout_memo__list_workouts', {}), toolUse('t1', 'workout_memo__add_workout', {})]) {
+    const s = await setup({ confirmMs: 20, answers: [claudeMessage([answer], 'tool_use')] });
+    try {
+      const events = parse(await (await post(s, '/api/chat', BODY)).text());
+      assert.equal(events.at(-1)!.message, 'The assistant could not answer. Try again.');
+      assert.equal((s.db.conversations.get(CONVERSATION)!.messages as unknown[]).length, 3);
+    } finally {
+      await s.close();
+    }
+  }
+});
+
+test('a history that cannot be saved after a failed turn still ends with the error event (#110)', async () => {
+  const s = await setup({ answers: [claudeMessage([toolUse('t1', 'workout_memo__list_workouts', {})], 'tool_use')] });
+  const query = s.db.db.query;
+  s.db.db.query = async <R>(sql: string, values?: unknown[]) => {
+    if (/update chat_conversations/.test(sql)) throw new Error('db down');
+    return query<R>(sql, values);
+  };
+  try {
+    assert.equal(parse(await (await post(s, '/api/chat', BODY)).text()).at(-1)!.type, 'error');
+  } finally {
+    await s.close();
+  }
+});

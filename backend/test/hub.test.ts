@@ -202,3 +202,34 @@ test('a call for another user never reaches an owner-only or unlisted app (#107)
     }
   }
 });
+
+test('a write without an answer has an unknown outcome; a read, or a request that never left, has not (#110)', async () => {
+  const app = await startFakeApp('workout-memo', publicKey);
+  try {
+    let failure: Error = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    const hub = new ToolHub({
+      apps: [{ name: 'workout-memo', url: app.url }],
+      signer,
+      owner: 'user-1',
+      log: quiet,
+      fetch: (async (url: string, init?: RequestInit) => {
+        if (init?.method === 'POST') throw failure;
+        return fetch(url, init);
+      }) as typeof fetch,
+    });
+    await hub.refresh();
+    const outcome = (tool: string) =>
+      hub.call(tool, {}, { client: 'ai-shell' }).then(
+        () => assert.fail('must throw'),
+        (err: ToolCallError) => [err.status, err.outcomeUnknown, /unknown whether the change was made/.test(err.message)],
+      );
+    assert.deepEqual(await outcome('workout_memo__add_workout'), [503, true, true]);
+    assert.deepEqual(await outcome('workout_memo__list_workouts'), [503, false, false]);
+    failure = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+    assert.deepEqual(await outcome('workout_memo__add_workout'), [503, true, true]);
+    failure = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    assert.deepEqual(await outcome('workout_memo__add_workout'), [503, false, false]);
+  } finally {
+    await app.close();
+  }
+});
