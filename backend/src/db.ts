@@ -1,8 +1,24 @@
 // Schema of the shared-ai database. Each migration runs once, in order, inside a transaction; applied ones are
 // recorded in schema_migrations. Never edit an applied migration; add a new one.
+import pg from 'pg';
 
 /** The part of a pg Pool or client this service uses, so tests can pass a fake. */
 export type Db = { query: <R = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<{ rows: R[] }> };
+
+/**
+ * The connection pool of the API. node-postgres emits `error` on the pool when an idle connection drops, for example when
+ * the database restarts; without a listener that ends the process and loses the turns in progress (#123). The line holds
+ * the error's name and code only. A connection that does not open in `connectTimeoutMs` fails, so a request and the
+ * health check answer instead of hanging.
+ */
+export function createPool(connectionString: string, options: { connectTimeoutMs?: number; log?: (line: string) => void } = {}): pg.Pool {
+  const log = options.log ?? ((line: string) => console.error(line));
+  const pool = new pg.Pool({ connectionString, max: 5, connectionTimeoutMillis: options.connectTimeoutMs ?? 5_000 });
+  pool.on('error', (err: Error & { code?: string }) => {
+    log(JSON.stringify({ time: new Date().toISOString(), level: 'error', event: 'db_connection_lost', error: err.name, ...(err.code ? { code: err.code } : {}) }));
+  });
+  return pool;
+}
 
 export const MIGRATIONS: readonly { id: string; sql: string }[] = [
   {
