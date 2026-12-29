@@ -55,8 +55,8 @@ export type ToolLoopHooks = {
   onMessage?: (message: Anthropic.Message) => void;
   /** A known tool is about to run (after this, a tool that changes data waits for `approve`). */
   onToolCall?: (use: Anthropic.ToolUseBlock, tool: HubTool) => void;
-  /** The tool's result, or the reason it did not run. */
-  onToolResult?: (use: Anthropic.ToolUseBlock, result: Anthropic.ToolResultBlockParam) => void;
+  /** The tool's result, or the reason it did not run. `tool` is undefined when the hub does not know it. */
+  onToolResult?: (use: Anthropic.ToolUseBlock, result: Anthropic.ToolResultBlockParam, tool: HubTool | undefined) => void;
   /** After each round of tool results. If a later request fails, this is the history to keep (#110). */
   onProgress?: (progress: TurnProgress) => void;
 };
@@ -196,13 +196,13 @@ async function runTool(
   onChange: (change: 'made' | 'unknown') => void,
   hooks?: ToolLoopHooks,
 ): Promise<Anthropic.ToolResultBlockParam> {
+  const tool = hub.get(use.name);
   const done = (result: Anthropic.ToolResultBlockParam) => {
-    hooks?.onToolResult?.(use, result);
+    hooks?.onToolResult?.(use, result, tool);
     return result;
   };
   const fail = (text: string) => done({ type: 'tool_result', tool_use_id: use.id, content: text, is_error: true });
   if (callContext.signal?.aborted) return fail(GONE);
-  const tool = hub.get(use.name);
   if (!tool) return fail(`Unknown tool ${use.name}`);
   hooks?.onToolCall?.(use, tool);
   if (!tool.annotations.readOnlyHint && !(await approve(tool, use.input, use.id))) return fail('The user did not allow this change.');

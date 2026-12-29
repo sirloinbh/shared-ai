@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import type { Db } from '../src/db.js';
+import { listen } from './listen.js';
 
 const TOKEN = 'usage-token-for-the-admin-console-0123456789';
 
@@ -18,9 +18,7 @@ async function start(withToken = true, credit?: { budgetUsd: number; cycleDay: n
       return { rows: [{ user_id: 'u2', total: '900' }, { user_id: 'u1', total: '120' }] as R[] };
     },
   };
-  const server = createApp({ ping: async () => {}, apps: () => [], ...(withToken ? { internalUsage: { db, token: TOKEN, credit, now: () => new Date('2026-12-16T03:00:00Z') } } : {}) }).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { server, url: base } = await listen(createApp({ ping: async () => {}, apps: () => [], ...(withToken ? { internalUsage: { db, token: TOKEN, credit, now: () => new Date('2026-12-16T03:00:00Z') } } : {}) }));
   return { base, queries, close: () => void (server.closeAllConnections(), server.close()) };
 }
 

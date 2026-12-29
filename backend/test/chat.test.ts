@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import Anthropic from '@anthropic-ai/sdk';
@@ -14,6 +13,7 @@ import { ToolHub } from '../src/hub.js';
 import { createSessionCheck, type SessionCheck } from '../src/session.js';
 import { createSigner } from '../src/signing.js';
 import { startFakeApp, WORKOUT_TOOLS } from './fake-app.js';
+import { listen } from './listen.js';
 
 const OWNER = 'user-1';
 const ORIGIN = 'https://workout-memo.daysofme.com';
@@ -115,10 +115,9 @@ async function setup(options: { appName?: string; /** `hang`: no answer until th
     // 01:30 on 2026-11-21 in Seoul, still 2026-11-20 in UTC.
     now: options.now ?? (() => new Date('2026-11-20T16:30:00Z')),
   };
-  const server = createApp({ ping: async () => {}, apps: () => hub.apps(), chat: deps }).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
+  const { server, url } = await listen(createApp({ ping: async () => {}, apps: () => hub.apps(), chat: deps }));
   return {
-    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    base: url,
     app,
     requests,
     db,
@@ -650,9 +649,7 @@ test('quick capture, today and the weekly review lead to the consent page too', 
   const { db } = fakeDb();
   const chat: ChatDeps = { session, store: new ChatStore(db), caller: undefined, hub, owner: OWNER, model: 'claude-opus-5-5', rootDomain: 'daysofme.com' };
   const app = createApp({ ping: async () => {}, apps: () => [], chat, capture: { session, caller: undefined, hub, owner: OWNER, model: chat.model }, today: { session, hub, owner: OWNER }, review: { session, db, owner: OWNER } });
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { server, url: base } = await listen(app);
   try {
     for (const path of ['/api/chat/capture', '/api/chat/capture/confirm', '/api/chat/today', '/api/chat/weekly-review', '/api/chat/confirm']) {
       const res = await fetch(`${base}${path}`, { method: 'POST', headers: HEADERS, body: '{}' });
@@ -697,6 +694,7 @@ test('a turn that fails after an approved write keeps the write in the history a
   try {
     const events = await allowWrite(s);
     assert.deepEqual(events.map((e) => e.type), ['start', 'tool_call', 'tool_result', 'error']);
+    assert.equal(events[2]!.summary, 'workout-memo: add workout (date 2026-11-18)', 'not the raw result (#125)');
     assert.match(String(events.at(-1)!.message), /A change was already made/);
     assert.doesNotMatch(String(events.at(-1)!.message), /Try again/);
     const saved = s.db.conversations.get(CONVERSATION)!.messages as Anthropic.MessageParam[];

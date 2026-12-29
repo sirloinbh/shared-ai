@@ -18,7 +18,7 @@ import express, { type ErrorRequestHandler, type Request, type Response, Router 
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
-import { CHAT_MAX_TOKENS, chatBodySchema, conversationApp, goneSignal, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
+import { CHAT_MAX_TOKENS, chatBodySchema, conversationApp, goneSignal, SYSTEM_PROMPT, textOf, unfinished, userTurn } from './chat.js';
 import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
@@ -26,6 +26,7 @@ import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { logError } from './log.js';
 import { openAppsView, runToolLoop, type ToolSource, type TurnProgress, withoutThinking } from './loop.js';
 import { openToAll } from './apps.js';
+import { resultSummary } from './summary.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
 import type { Insight } from './insights.js';
 import type { PeriodReview, StoredPeriod } from './period-review.js';
@@ -361,7 +362,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
             if (delta) send({ type: 'text', delta });
           },
           onToolCall: (use, tool) => send({ type: 'tool_call', id: use.id, app: tool.app, tool: tool.tool, input: use.input, readOnly: true, needsConfirmation: false }),
-          onToolResult: (use, result) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: summaryOf(result) }),
+          onToolResult: (use, result, tool) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: resultSummary(use, result, tool) }),
           onProgress: (p) => (progress = p),
         },
       });

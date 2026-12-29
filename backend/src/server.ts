@@ -43,7 +43,7 @@ if (caller) startPeriodReviewScheduler({ db: pool, caller, hub, model: config.mo
 // The per-app insights (#92) run at the same times, one job after another.
 if (caller) startInsightScheduler({ db: pool, caller, hub, model: config.model, credit: config.credit });
 
-// App backends call /api/service with a bearer token; only the token hashes are configured (#53).
+// App backends call /api/service with a bearer token from AI_SERVICE_TOKENS (#53). Only a digest of each token is kept in memory.
 const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, openToUsers: config.openToUsers, model: config.model, events, latestReview: () => latestReview(pool), latestPeriodReview: (period: StoredPeriod) => latestPeriodReview(pool, period), insightsSince: (since: Date, apps: readonly string[] | null) => insightsSince(pool, since, apps) } : undefined;
 const app = createApp({ ping: async () => void (await pool.query('select 1')), apps: () => hub.apps(), chat, capture, review, today, service, internalUsage: config.usageToken ? { db: pool, token: config.usageToken, credit: config.credit } : undefined });
 app.listen(config.port, () => console.log(`ai http://localhost:${config.port} (tools from: ${hub.apps().join(', ') || 'no app yet'})`));

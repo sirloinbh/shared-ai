@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import type Anthropic from '@anthropic-ai/sdk';
@@ -14,6 +13,7 @@ import { ToolHub } from '../src/hub.js';
 import type { SessionCheck } from '../src/session.js';
 import { createSigner } from '../src/signing.js';
 import { startFakeApp } from './fake-app.js';
+import { listen } from './listen.js';
 
 const OWNER = 'user-1';
 const HEADERS = { 'content-type': 'application/json', 'x-requested-with': 'ai-shell', origin: 'https://home.daysofme.com', cookie: 'sirloinbh.session_token=abc' };
@@ -58,7 +58,7 @@ async function setup(options: { answers?: Anthropic.Message[]; session?: Session
       },
     },
   };
-  const server = createApp({
+  const { server, url: base } = await listen(createApp({
     ping: async () => {},
     apps: () => hub.apps(),
     chat: {
@@ -80,9 +80,7 @@ async function setup(options: { answers?: Anthropic.Message[]; session?: Session
       ...(options.ttlMs ? { ttlMs: options.ttlMs } : {}),
       now: () => new Date('2026-11-20T16:30:00Z'),
     },
-  }).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }));
   return {
     app,
     requests,
@@ -253,8 +251,8 @@ test('a repeated id in approve runs once', async () => {
   try {
     const { captureId } = (await (await s.post('/api/chat/capture', { text: 'one workout' })).json()) as { captureId: string };
     const res = await s.post('/api/chat/capture/confirm', { captureId, approve: ['a', 'a'] });
-    const { results } = (await res.json()) as { results: { id: string; ok: boolean }[] };
-    assert.deepEqual(results.map((r) => [r.id, r.ok]), [['a', true]]);
+    const { results } = (await res.json()) as { results: { id: string; ok: boolean; summary: string }[] };
+    assert.deepEqual(results, [{ id: 'a', ok: true, summary: 'workout-memo: add workout (date 2026-11-21, title a)' }], 'the summary names the record (#125)');
     assert.equal(s.app.state.calls.filter((c) => c.tool === 'add_workout').length, 1);
   } finally {
     await s.close();

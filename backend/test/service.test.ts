@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import Anthropic from '@anthropic-ai/sdk';
@@ -18,6 +17,7 @@ import type { Insight } from '../src/insights.js';
 import type { PeriodReview } from '../src/period-review.js';
 import type { WeeklyReview } from '../src/weekly-review.js';
 import { startFakeApp, WORKOUT_TOOLS } from './fake-app.js';
+import { listen } from './listen.js';
 
 const OWNER = 'user-1';
 const TOKEN = 'test-token-for-dev-career-portfolio-0123456789';
@@ -86,7 +86,7 @@ async function setup(options: { appName?: string; callers?: string; answers?: An
     },
   };
   const logs: string[] = [];
-  const server = createApp({
+  const { server, url: base } = await listen(createApp({
     ping: async () => {},
     apps: () => hub.apps(),
     service: {
@@ -108,9 +108,7 @@ async function setup(options: { appName?: string; callers?: string; answers?: An
       newId: options.maxConcurrent ? randomUUID : () => '11111111-1111-4111-8111-111111111111',
       log: (line) => logs.push(line),
     },
-  }).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }));
   const post = (path: string, body: unknown, headers: Record<string, string> = { authorization: `Bearer ${TOKEN}` }) =>
     fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   return {
@@ -284,6 +282,7 @@ test('a chat turn streams, offers Claude only read tools, runs one, and never as
       .map((b) => JSON.parse(b.slice(6)) as { type: string; [k: string]: unknown });
     assert.deepEqual(events.map((e) => e.type), ['start', 'text', 'tool_call', 'tool_result', 'text', 'done']);
     assert.equal(events.find((e) => e.type === 'tool_call')?.needsConfirmation, false);
+    assert.equal(events.find((e) => e.type === 'tool_result')?.summary, '1 result', 'a count, not the raw result (#125)');
     assert.deepEqual((s.requests[0]?.tools ?? []).map((t) => ('name' in t ? t.name : '')), ['workout_memo__list_workouts']);
     assert.equal(s.app.state.calls[0]?.caller.client, 'service:dev-career-portfolio');
   } finally {
@@ -313,10 +312,9 @@ test('the chat body is checked and an unknown conversation is 404', async () => 
 });
 
 test('without service callers the routes do not exist', async () => {
-  const server = createApp({ ping: async () => {}, apps: () => [] }).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
+  const { server, url } = await listen(createApp({ ping: async () => {}, apps: () => [] }));
   try {
-    const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/service/chat`, { method: 'POST' });
+    const res = await fetch(`${url}/api/service/chat`, { method: 'POST' });
     assert.equal(res.status, 404);
   } finally {
     server.close();

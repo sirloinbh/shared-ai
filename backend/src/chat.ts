@@ -23,6 +23,7 @@ import { logError } from './log.js';
 import { openAppsView, runToolLoop, type TurnChange, type TurnProgress, withoutThinking } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
 import type { SecurityEventSink } from './security-events.js';
+import { resultSummary } from './summary.js';
 import { monthStart, userMonthTokens } from './usage.js';
 
 export type ChatDeps = {
@@ -59,7 +60,6 @@ export type ChatDeps = {
 };
 
 const MAX_HISTORY_MESSAGES = 80;
-const SUMMARY_CHARS = 300;
 
 /** The body of one chat turn, with at most `maxChars` characters in the message. */
 export const chatBodySchema = (maxChars: number) =>
@@ -127,11 +127,6 @@ export const textOf = (message: Anthropic.Message) =>
     .filter((b): b is Anthropic.TextBlock => b.type === 'text')
     .map((b) => b.text)
     .join('');
-
-export function summaryOf(result: Anthropic.ToolResultBlockParam): string {
-  const text = typeof result.content === 'string' ? result.content : '';
-  return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text;
-}
 
 /** Output tokens one chat answer may use: room for thinking plus a large tool input. Not streamed, so not higher (SDK timeout). */
 export const CHAT_MAX_TOKENS = 16_000;
@@ -370,7 +365,7 @@ export function createChatRouter(deps: ChatDeps): Router {
           },
           onToolCall: (use, tool) =>
             send({ type: 'tool_call', id: use.id, app: tool.app, tool: tool.tool, input: use.input, readOnly: tool.annotations.readOnlyHint, needsConfirmation: !tool.annotations.readOnlyHint }),
-          onToolResult: (use, result) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: summaryOf(result) }),
+          onToolResult: (use, result, tool) => send({ type: 'tool_result', id: use.id, ok: result.is_error !== true, summary: resultSummary(use, result, tool) }),
           onProgress: (p) => (progress = p),
         },
       });

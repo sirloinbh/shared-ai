@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { type AddressInfo, createServer, type Socket } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import test from 'node:test';
 
 import { createPool } from '../src/db.js';
+import { listen } from './listen.js';
 
 test('a lost idle connection is one error line without the message, and does not throw (#123)', async () => {
   const lines: string[] = [];
@@ -18,9 +19,8 @@ test('a lost idle connection is one error line without the message, and does not
 
 test('a database that accepts a connection but never answers fails after the timeout (#123)', async () => {
   const sockets: Socket[] = [];
-  const silent = createServer((socket) => void sockets.push(socket.on('error', () => {}))).listen(0, '127.0.0.1');
-  await new Promise((r) => silent.once('listening', r));
-  const pool = createPool(`postgres://x:y@127.0.0.1:${(silent.address() as AddressInfo).port}/x`, { connectTimeoutMs: 100, log: () => {} });
+  const { server: silent, port } = await listen(createServer((socket) => void sockets.push(socket.on('error', () => {}))));
+  const pool = createPool(`postgres://x:y@127.0.0.1:${port}/x`, { connectTimeoutMs: 100, log: () => {} });
   try {
     const started = Date.now();
     await assert.rejects(pool.query('select 1'), /timeout/i);

@@ -9,17 +9,17 @@
 // owner's shared session is checked here. They are mounted only together with the chat router.
 import { randomUUID } from 'node:crypto';
 
-import type Anthropic from '@anthropic-ai/sdk';
 import { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { CHAT_MAX_TOKENS, sendRefusal, summaryOf, textOf, todayInSeoul, unfinished } from './chat.js';
+import { CHAT_MAX_TOKENS, sendRefusal, textOf, todayInSeoul, unfinished } from './chat.js';
 import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { logError } from './log.js';
 import { claudeTools } from './loop.js';
 import type { SessionCheck } from './session.js';
+import { changeSummary } from './summary.js';
 
 export type CaptureDeps = {
   session: SessionCheck;
@@ -144,8 +144,8 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
         continue;
       }
       try {
-        const result = await deps.hub.call(item.name, item.proposal.input, { client: 'capture' });
-        results.push({ id, ok: true, summary: summaryOf({ type: 'tool_result', tool_use_id: id, content: JSON.stringify(result) } as Anthropic.ToolResultBlockParam) });
+        await deps.hub.call(item.name, item.proposal.input, { client: 'capture' });
+        results.push({ id, ok: true, summary: changeSummary(item.proposal.app, item.proposal.tool, item.proposal.input) });
       } catch (err) {
         results.push({ id, ok: false, summary: err instanceof ToolCallError ? err.message : 'The tool call failed.' });
       }

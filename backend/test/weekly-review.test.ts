@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, generateKeyPairSync } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import type Anthropic from '@anthropic-ai/sdk';
@@ -13,6 +12,7 @@ import { ToolHub } from '../src/hub.js';
 import { createSigner } from '../src/signing.js';
 import { latestReview, readOnlyView, reviewPrompt, reviewWeek, runWeeklyReview, startWeeklyReviewScheduler } from '../src/weekly-review.js';
 import { startFakeApp } from './fake-app.js';
+import { listen } from './listen.js';
 
 const OWNER = 'user-1';
 // Sunday 2026-11-22 20:30 in Seoul.
@@ -173,7 +173,7 @@ test('POST /api/chat/weekly-review answers the latest review to the owner only',
   const s = await setup();
   s.store.reviews.set('2026-11-16', { weekEnd: '2026-11-22', body: 'Done.' });
   let session: 'owner' | 'other' | 'none' = 'owner';
-  const server = createApp({
+  const { server, url: base } = await listen(createApp({
     ping: async () => {},
     apps: () => s.hub.apps(),
     chat: {
@@ -186,9 +186,8 @@ test('POST /api/chat/weekly-review answers the latest review to the owner only',
       rootDomain: 'daysofme.com',
     },
     review: { session: async () => (session === 'none' ? { status: 'none' } : { status: 'ok', user: { id: session === 'owner' ? OWNER : 'x', email: null } }), db: s.store.db, owner: OWNER },
-  }).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/chat/weekly-review`;
+  }));
+  const url = `${base}/api/chat/weekly-review`;
   const call = () => fetch(url, { method: 'POST', headers: { 'x-requested-with': 'ai-shell', origin: 'https://home.daysofme.com', cookie: 'c=1' } });
   try {
     const ok = await call();
