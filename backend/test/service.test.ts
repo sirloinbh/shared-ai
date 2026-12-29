@@ -46,6 +46,11 @@ function memoryDb() {
       if (/insert into ai_usage/.test(text)) return (usage.push(values), { rows: [] as R[] });
       // values: input tokens at 4, output at 5, client at 13.
       if (/where client = \$1/.test(text)) return { rows: [{ total: String(usage.filter((r) => r[13] === values[0]).reduce((n, r) => n + Number(r[4]) + Number(r[5]), 0)) }] as R[] };
+      // values: conversation at 0, input tokens at 4, cache read and write at 6 and 7, error code at 11.
+      if (/from ai_usage where conversation_id = \$1/.test(text)) {
+        const last = usage.filter((r) => r[0] === values[0] && r[11] === null).at(-1);
+        return { rows: (last ? [{ tokens: String(Number(last[4]) + Number(last[6]) + Number(last[7])) }] : []) as R[] };
+      }
       if (/sum\(input_tokens/.test(text)) return { rows: [{ total: '0' }] as R[] };
       throw new Error(`unexpected query: ${text}`);
     },
@@ -586,6 +591,20 @@ test('a service chat without a conversation ID stores nothing, also when it fail
     // The last scripted answer asks for a tool, and the request after it fails.
     assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"error"/);
     assert.deepEqual([...s.db.conversations.keys()], [conversationId]);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a stored service conversation whose last request was too large answers 409 (#117)', async () => {
+  const big = message([text('Long.')]);
+  big.usage = { ...big.usage, input_tokens: 150_001 };
+  const s = await setup({ answers: [big] });
+  const next = { ...BODY, conversationId: '22222222-2222-4222-8222-222222222222' };
+  try {
+    await new ChatStore(s.db).create(next.conversationId, OWNER);
+    assert.match(await (await s.post('/api/service/chat', next)).text(), /"type":"done"/);
+    assert.equal((await s.post('/api/service/chat', next)).status, 409);
   } finally {
     await s.close();
   }

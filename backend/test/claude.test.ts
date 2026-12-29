@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { BudgetExceededError, ClaudeCaller, errorCode, type MessagesClient } from '../src/claude.js';
 import { type Db, MIGRATIONS } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
-import { claudeTools, runToolLoop } from '../src/loop.js';
+import { claudeTools, MAX_RESULT_CHARS, runToolLoop, type ToolSource } from '../src/loop.js';
 import { createSigner } from '../src/signing.js';
 import { monthStart, monthTokens } from '../src/usage.js';
 import { startFakeApp } from './fake-app.js';
@@ -241,6 +241,27 @@ test('the last allowed request cannot use tools, and a call it still makes gets 
   } finally {
     await app.close();
   }
+});
+
+test('a tool result over the cap becomes an error that asks for less, but a change that was made is not an error (#117)', async () => {
+  const tool = (name: string, readOnlyHint: boolean) => ({ name, app: 'x-app', tool: name, description: '', inputSchema: {}, scope: `x-app:${readOnlyHint ? 'read' : 'write'}`, annotations: { readOnlyHint, destructiveHint: !readOnlyHint } });
+  const tools = [tool('fits', true), tool('too_long', true), tool('write_long', false)];
+  // JSON adds two quotes, so the first result is exactly at the cap.
+  const answers: Record<string, string> = { fits: 'a'.repeat(MAX_RESULT_CHARS - 2), too_long: 'a'.repeat(MAX_RESULT_CHARS - 1), write_long: 'a'.repeat(MAX_RESULT_CHARS) };
+  const hub: ToolSource = { list: () => tools, get: (name) => tools.find((t) => t.name === name), call: async (name) => answers[name] };
+  const use = (name: string) => ({ type: 'tool_use', id: name, name, input: {}, caller: { type: 'direct' } }) as Anthropic.ToolUseBlock;
+  const { client, requests } = fakeClient([message({ stop_reason: 'tool_use', content: tools.map((t) => use(t.name)) }), message({})]);
+  const caller = new ClaudeCaller({ client, db: fakeDb().db, monthlyTokenLimit: 10_000 });
+  let change: unknown;
+  await runToolLoop({ caller, hub, request: params, context: { client: 'ai-shell' }, approve: async () => true, hooks: { onProgress: (p) => (change = p.change) } });
+  const [fits, tooLong, write] = requests[1]!.messages.at(-1)!.content as Anthropic.ToolResultBlockParam[];
+  assert.equal(String(fits!.content).length, MAX_RESULT_CHARS);
+  assert.equal(fits!.is_error, undefined);
+  assert.equal(tooLong!.is_error, true);
+  assert.match(String(tooLong!.content), /too long \(40001 characters, at most 40000\).*shorter date range/);
+  assert.equal(write!.is_error, undefined);
+  assert.match(String(write!.content), /^The change was made/);
+  assert.equal(change, 'made');
 });
 
 test('a usage row that cannot be written is logged and the answer is still returned', async () => {

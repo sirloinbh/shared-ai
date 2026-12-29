@@ -311,12 +311,14 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     const stored = data.conversationId !== undefined;
     const conversationId = data.conversationId ?? newId();
     let history: Anthropic.MessageParam[] = [];
+    let full = false;
     if (stored) {
       const loaded = await deps.store.load(conversationId, acting.owner);
       if (!loaded) return void (note(caller.name, 'chat', 404), res.status(404).json({ error: 'Unknown conversation' }));
       history = loaded;
+      full = await claude.conversationFull(conversationId);
     }
-    if (history.length >= 80) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is too long: start a new one' }));
+    if (full || history.length >= 80) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is too long: start a new one' }));
     if (busy.has(conversationId)) return void (note(caller.name, 'chat', 409), res.status(409).json({ error: 'This conversation is still answering' }));
     busy.add(conversationId);
 

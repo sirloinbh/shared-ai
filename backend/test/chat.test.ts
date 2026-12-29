@@ -44,6 +44,11 @@ function fakeDb(usedTokens = 0, userTokens: Record<string, number> = {}) {
         return { rows: [] as R[] };
       }
       if (/where user_id = \$1/.test(text)) return { rows: [{ total: String(userTokens[values[0] as string] ?? 0) }] as R[] };
+      // values: conversation at 0, input tokens at 4, cache read and write at 6 and 7, error code at 11.
+      if (/from ai_usage where conversation_id = \$1/.test(text)) {
+        const last = usage.filter((r) => r[0] === values[0] && r[11] === null).at(-1);
+        return { rows: (last ? [{ tokens: String(Number(last[4]) + Number(last[6]) + Number(last[7])) }] : []) as R[] };
+      }
       if (/sum\(input_tokens/.test(text)) return { rows: [{ total: String(usedTokens) }] as R[] };
       throw new Error(`unexpected query: ${text}`);
     },
@@ -742,6 +747,24 @@ test('an answer that was cut off or refused is shown and marked on done, and the
     } finally {
       await s.close();
     }
+  }
+});
+
+test('a conversation whose last request was too large takes no new turn, like one with too many messages (#117)', async () => {
+  const big = claudeMessage([text('Long.')]);
+  // 5,000 + 140,000 + 5,001 input tokens; the budget of the fake is not reached because its sum is fixed.
+  big.usage = { ...big.usage, input_tokens: 5_000, cache_read_input_tokens: 140_000, cache_creation_input_tokens: 5_001 };
+  const s = await setup({ answers: [claudeMessage([text('Short.')]), big] });
+  const next = { ...BODY, conversationId: '11111111-1111-4111-8111-111111111111' };
+  try {
+    await (await post(s, '/api/chat', BODY)).text();
+    assert.match(await (await post(s, '/api/chat', next)).text(), /"type":"done"/);
+    const refused = await post(s, '/api/chat', next);
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { error: 'This conversation is too long: start a new one' });
+    assert.equal(s.requests.length, 2);
+  } finally {
+    await s.close();
   }
 });
 
