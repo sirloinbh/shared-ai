@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { Db } from './db.js';
 import { logError } from './log.js';
 import { type CreditCycle, cycleBounds, spentSince } from './pace.js';
-import { clientMonthTokens, lastPromptTokens, monthTokens, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
+import { clientMonthTokens, lastPromptTokens, monthTokens, nextMonthStart, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
 
 /** The one SDK method this service uses, so a fake can stand in for the client in tests. */
 export type MessagesClient = {
@@ -31,7 +31,9 @@ export class BudgetExceededError extends Error {
   readonly limit: number;
   /** `service`: the shared monthly budget is used up. `user`: this user's own monthly limit is reached (#77). `caller`: a service caller's (#134). */
   readonly scope: 'service' | 'user' | 'caller';
-  constructor(used: number, limit: number, scope: 'service' | 'user' | 'caller' = 'service') {
+  /** When the limit starts again: the end of the credit cycle, or the next UTC month for a token limit (#115). */
+  readonly resetsAt: Date;
+  constructor(used: number, limit: number, resetsAt: Date, scope: 'service' | 'user' | 'caller' = 'service') {
     super(
       scope === 'user'
         ? 'Monthly limit reached: your AI token limit for this month is used up'
@@ -42,7 +44,14 @@ export class BudgetExceededError extends Error {
     this.used = used;
     this.limit = limit;
     this.scope = scope;
+    this.resetsAt = resetsAt;
   }
+}
+
+/** What the chat, the service chat and quick capture tell the user about a reached limit, with the day it resets (#115). */
+export function limitMessage(err: BudgetExceededError): string {
+  const day = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', year: 'numeric' }).format(err.resetsAt);
+  return `${err.scope === 'user' ? 'You have used your monthly AI limit.' : 'The monthly AI limit is reached.'} It resets on ${day}.`;
 }
 
 /** A short code for the usage row; never the message, which can quote the request. */
@@ -93,21 +102,22 @@ export class ClaudeCaller {
     const now = this.options.now();
     const { credit } = this.options;
     if (credit) {
-      const spent = await spentSince(this.options.db, cycleBounds(now, credit.cycleDay).start);
-      if (spent >= credit.budgetUsd) throw new BudgetExceededError(spent, credit.budgetUsd);
+      const { start, end } = cycleBounds(now, credit.cycleDay);
+      const spent = await spentSince(this.options.db, start);
+      if (spent >= credit.budgetUsd) throw new BudgetExceededError(spent, credit.budgetUsd, end);
     } else {
       const used = await monthTokens(this.options.db, now);
-      if (used >= this.options.monthlyTokenLimit) throw new BudgetExceededError(used, this.options.monthlyTokenLimit);
+      if (used >= this.options.monthlyTokenLimit) throw new BudgetExceededError(used, this.options.monthlyTokenLimit, nextMonthStart(now));
     }
     const { callerMonthlyTokenLimit } = this.options;
     if (client?.startsWith('service:') && callerMonthlyTokenLimit !== undefined) {
       const spent = await clientMonthTokens(this.options.db, client, now);
-      if (spent >= callerMonthlyTokenLimit) throw new BudgetExceededError(spent, callerMonthlyTokenLimit, 'caller');
+      if (spent >= callerMonthlyTokenLimit) throw new BudgetExceededError(spent, callerMonthlyTokenLimit, nextMonthStart(now), 'caller');
     }
     const userMonthlyTokenLimit = userTokenLimit ?? this.options.userMonthlyTokenLimit;
     if (!userId || userMonthlyTokenLimit === undefined || this.options.unlimitedUserIds.includes(userId)) return;
     const own = await userMonthTokens(this.options.db, userId, now);
-    if (own >= userMonthlyTokenLimit) throw new BudgetExceededError(own, userMonthlyTokenLimit, 'user');
+    if (own >= userMonthlyTokenLimit) throw new BudgetExceededError(own, userMonthlyTokenLimit, nextMonthStart(now), 'user');
   }
 
   /** True when a conversation's last request was so large that the next turn needs a new conversation (#117). */

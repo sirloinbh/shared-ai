@@ -4,12 +4,12 @@ import test from 'node:test';
 
 import Anthropic from '@anthropic-ai/sdk';
 
-import { BudgetExceededError, ClaudeCaller, errorCode, type MessagesClient } from '../src/claude.js';
+import { BudgetExceededError, ClaudeCaller, errorCode, type MessagesClient, limitMessage } from '../src/claude.js';
 import { type Db, MIGRATIONS } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
 import { claudeTools, MAX_RESULT_CHARS, runToolLoop, type ToolSource } from '../src/loop.js';
 import { createSigner } from '../src/signing.js';
-import { monthStart, monthTokens } from '../src/usage.js';
+import { monthStart, nextMonthStart, monthTokens } from '../src/usage.js';
 import { startFakeApp } from './fake-app.js';
 
 type Row = Record<string, unknown> & { created_at: Date };
@@ -138,10 +138,16 @@ test('the budget counts only this calendar month (UTC)', async () => {
   const { client } = fakeClient([message({}), message({})]);
   const caller = new ClaudeCaller({ client, db, monthlyTokenLimit: 132, now: () => now });
   await caller.create(params);
-  await assert.rejects(caller.create(params), BudgetExceededError);
+  await assert.rejects(caller.create(params), (err: unknown) => err instanceof BudgetExceededError && err.resetsAt.toISOString() === '2026-11-01T00:00:00.000Z' && limitMessage(err) === 'The monthly AI limit is reached. It resets on November 1, 2026.');
   now = new Date('2026-11-01T00:00:01Z');
   await caller.create(params);
   assert.deepEqual(monthStart(new Date('2026-11-18T05:00:00Z')), new Date('2026-11-01T00:00:00Z'));
+});
+
+test('a limit reached in December resets in January, and a user is told it is their own (#115)', () => {
+  const resetsAt = nextMonthStart(new Date('2026-12-31T23:59:59Z'));
+  assert.equal(resetsAt.toISOString(), '2027-01-01T00:00:00.000Z');
+  assert.equal(limitMessage(new BudgetExceededError(1, 1, resetsAt, 'user')), 'You have used your monthly AI limit. It resets on January 1, 2027.');
 });
 
 test('inside a tool loop the guard runs before every Claude request', async () => {

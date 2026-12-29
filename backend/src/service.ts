@@ -18,13 +18,13 @@ import express, { type ErrorRequestHandler, type Request, type Response, Router 
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
-import { CHAT_MAX_TOKENS, chatBodySchema, summaryOf, systemPrompt, textOf, unfinished } from './chat.js';
+import { CHAT_MAX_TOKENS, chatBodySchema, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
 import type { ChatStore } from './chat-store.js';
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { logError } from './log.js';
-import { openAppsView, runToolLoop, type ToolSource, type TurnProgress } from './loop.js';
+import { openAppsView, runToolLoop, type ToolSource, type TurnProgress, withoutThinking } from './loop.js';
 import { openToAll } from './apps.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
 import type { Insight } from './insights.js';
@@ -339,7 +339,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       const { messages, stopReason } = await runToolLoop({
         caller: claude,
         hub: viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
-        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
+        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
         firstApp: context.app,
         // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.
         context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, page: context.page, client: `service:${caller.name}` },
@@ -363,7 +363,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       // Only read tools run here, so there is no change to warn about.
       if (stored) await deps.store.saveFailedTurn(conversationId, acting.owner, progress);
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
-      if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, message: 'The monthly AI limit is reached. It resets at the start of next month.' });
+      if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, resetsAt: err.resetsAt.toISOString(), message: limitMessage(err) });
       else {
         logError('service_chat_turn_failed', err, { caller: caller.name });
         send({ type: 'error', message: 'The assistant could not answer. Try again.' });
