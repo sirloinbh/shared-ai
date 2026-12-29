@@ -11,7 +11,7 @@ import type { SessionCheck } from './session.js';
 import type { HubTool, ToolHub } from './hub.js';
 import type { ToolSource } from './loop.js';
 import type { CreditCycle } from './pace.js';
-import { attemptsUsed, MAX_ATTEMPTS, runAndStore, type RunResult } from './scheduled-run.js';
+import { Attempts, runAndStore, type RunResult } from './scheduled-run.js';
 
 export type WeeklyReview = { weekStart: string; weekEnd: string; body: string; createdAt: string };
 
@@ -19,18 +19,24 @@ const DAY_MS = 86_400_000;
 const REVIEW_HOUR = 20;
 
 const seoulParts = (now: Date) => {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(now);
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short' }).formatToParts(now);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  return { date: `${get('year')}-${get('month')}-${get('day')}`, weekday: get('weekday'), hour: Number(get('hour')) };
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, weekday: get('weekday') };
 };
 
 const shift = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
-/** The Monday to Sunday week that a Sunday (or later that day) ends, in Seoul dates; undefined before Sunday 20:00. */
+/** Days after Sunday 20:00 in which a missed week is still written: until Wednesday 20:00 (#112). */
+const CATCH_UP_DAYS = 3;
+
+/** The Monday to Sunday week that ended last, in Seoul dates, from Sunday 20:00 until the catch-up ends; else undefined. */
 export function reviewWeek(now: Date): { weekStart: string; weekEnd: string } | undefined {
-  const { date, weekday, hour } = seoulParts(now);
-  if (weekday !== 'Sun' || hour < REVIEW_HOUR) return undefined;
-  return { weekStart: shift(date, -6), weekEnd: date };
+  // Counted in days that start at 20:00: day 0 is Sunday evening to Monday evening.
+  const { date, weekday } = seoulParts(new Date(now.getTime() - REVIEW_HOUR * 3_600_000));
+  const daysLate = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(weekday);
+  if (daysLate >= CATCH_UP_DAYS) return undefined;
+  const weekEnd = shift(date, -daysLate);
+  return { weekStart: shift(weekEnd, -6), weekEnd };
 }
 
 export function reviewPrompt(week: { weekStart: string; weekEnd: string }, words = 200): string {
@@ -95,10 +101,10 @@ export async function runWeeklyReview(deps: ReviewDeps, now = new Date()): Promi
 
 /**
  * Checks every `intervalMs` (default 10 minutes) and runs the review once the week's time has come. A week that failed is
- * tried at most three times by this process, so a broken request cannot spend the budget in a loop.
+ * tried at most three times by this process, so a broken request cannot spend the budget in a loop (see `Attempts`).
  */
 export function startWeeklyReviewScheduler(deps: ReviewDeps, options: { intervalMs?: number; now?: () => Date } = {}) {
-  const attempts = new Map<string, number>();
+  const attempts = new Attempts();
   let running = false;
   const tick = async () => {
     if (running) return;
@@ -106,9 +112,8 @@ export function startWeeklyReviewScheduler(deps: ReviewDeps, options: { interval
     try {
       const now = (options.now ?? (() => new Date()))();
       const week = reviewWeek(now);
-      if (!week || (attempts.get(week.weekStart) ?? 0) >= MAX_ATTEMPTS) return;
-      const result = await runWeeklyReview(deps, now);
-      attempts.set(week.weekStart, (attempts.get(week.weekStart) ?? 0) + (result === 'budget' ? MAX_ATTEMPTS : attemptsUsed(result)));
+      if (!week || !attempts.due(week.weekStart, now)) return;
+      attempts.record(week.weekStart, await runWeeklyReview(deps, now), now);
     } finally {
       running = false;
     }

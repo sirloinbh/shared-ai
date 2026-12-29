@@ -46,6 +46,11 @@ function memoryDb() {
       if (/insert into ai_usage/.test(text)) return (usage.push(values), { rows: [] as R[] });
       // values: input tokens at 4, output at 5, client at 13.
       if (/where client = \$1/.test(text)) return { rows: [{ total: String(usage.filter((r) => r[13] === values[0]).reduce((n, r) => n + Number(r[4]) + Number(r[5]), 0)) }] as R[] };
+      // values: conversation at 0, input tokens at 4, cache read and write at 6 and 7, error code at 11.
+      if (/from ai_usage where conversation_id = \$1/.test(text)) {
+        const last = usage.filter((r) => r[0] === values[0] && r[11] === null).at(-1);
+        return { rows: (last ? [{ tokens: String(Number(last[4]) + Number(last[6]) + Number(last[7])) }] : []) as R[] };
+      }
       if (/sum\(input_tokens/.test(text)) return { rows: [{ total: '0' }] as R[] };
       throw new Error(`unexpected query: ${text}`);
     },
@@ -564,7 +569,7 @@ test('a service caller over its monthly cap is refused, and another caller is no
   try {
     assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"done"/);
     const over = await (await s.post('/api/service/chat', BODY)).text();
-    assert.match(over, /"type":"limit","scope":"caller"/);
+    assert.match(over, /"type":"limit","scope":"caller","resetsAt":"\d{4}-\d\d-01T00:00:00\.000Z","message":"The monthly AI limit is reached\. It resets on /);
     assert.equal(s.requests.length, 1);
     assert.match(await (await s.post('/api/service/chat', BODY, { authorization: `Bearer ${OTHER}` })).text(), /"type":"done"/);
   } finally {
@@ -625,6 +630,20 @@ test('a service chat without a conversation ID stores nothing, also when it fail
   }
 });
 
+test('a stored service conversation whose last request was too large answers 409 (#117)', async () => {
+  const big = message([text('Long.')]);
+  big.usage = { ...big.usage, input_tokens: 150_001 };
+  const s = await setup({ answers: [big] });
+  const next = { ...BODY, conversationId: '22222222-2222-4222-8222-222222222222' };
+  try {
+    await new ChatStore(s.db).create(next.conversationId, OWNER);
+    assert.match(await (await s.post('/api/service/chat', next)).text(), /"type":"done"/);
+    assert.equal((await s.post('/api/service/chat', next)).status, 409);
+  } finally {
+    await s.close();
+  }
+});
+
 test('a cut-off answer is marked on done and adds no text of its own (#108)', async () => {
   const s = await setup({ answers: [message([text('Part')], 'max_tokens')] });
   try {
@@ -645,7 +664,7 @@ test('service chat takes a long Korean prompt, and one over the limit gets an er
       const res = await chat('가'.repeat(length));
       assert.equal(res.status, 200);
       assert.match(await res.text(), /"type":"done"/);
-      assert.equal(s.requests.at(-1)!.messages[0]!.content.length, length);
+      assert.equal((s.requests.at(-1)!.messages[0]!.content as Anthropic.TextBlockParam[])[1]!.text.length, length);
     }
     assert.deepEqual(await refusal(await chat('가'.repeat(60_001))), [400, 'messages[0].content must be at most 60000 characters']);
     assert.deepEqual(await refusal(await chat('가'.repeat(100_000))), [413, 'The request body must be at most 256 kB, and messages[0].content at most 60000 characters']);

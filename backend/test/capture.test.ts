@@ -19,14 +19,14 @@ const OWNER = 'user-1';
 const HEADERS = { 'content-type': 'application/json', 'x-requested-with': 'ai-shell', origin: 'https://home.daysofme.com', cookie: 'sirloinbh.session_token=abc' };
 const CAPTURE_ID = '22222222-2222-4222-8222-222222222222';
 
-function message(content: Anthropic.ContentBlock[]): Anthropic.Message {
+function message(content: Anthropic.ContentBlock[], stop: Anthropic.Message['stop_reason'] = 'tool_use'): Anthropic.Message {
   return {
     id: 'msg_1',
     type: 'message',
     role: 'assistant',
     model: 'claude-opus-5-5',
     content,
-    stop_reason: 'tool_use',
+    stop_reason: stop,
     stop_sequence: null,
     usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
   } as Anthropic.Message;
@@ -153,6 +153,34 @@ test('a read tool or an unknown tool from Claude is not proposed, and a plain an
   }
 });
 
+test('a cut-off answer drops its last call and says the list may be incomplete; a refused one proposes nothing (#114)', async () => {
+  const one = toolUse('a', 'workout_memo__add_workout', { date: '2026-11-21', title: 'one' });
+  const partial = toolUse('b', 'workout_memo__add_workout', { date: '2026-11-21' });
+  const s = await setup({
+    answers: [message([one, partial], 'max_tokens'), message([partial], 'max_tokens'), message([one, text('Also')], 'max_tokens'), message([text('No.'), one], 'refusal')],
+  });
+  const capture = async () => (await (await s.post('/api/chat/capture', { text: 'a long note' })).json()) as { captureId: string; proposals: { id: string }[]; note: string };
+  try {
+    const cut = await capture();
+    assert.deepEqual(cut.proposals.map((p) => p.id), ['a']);
+    assert.match(cut.note, /^\(The list may be incomplete/);
+    // The dropped call is not kept for the confirm either.
+    const { results } = (await (await s.post('/api/chat/capture/confirm', { captureId: cut.captureId, approve: ['b'] })).json()) as { results: { ok: boolean }[] };
+    assert.deepEqual(results.map((r) => r.ok), [false]);
+    assert.deepEqual((await capture()).proposals, []);
+    // Cut off in the text after a call: that call is complete.
+    const later = await capture();
+    assert.deepEqual(later.proposals.map((p) => p.id), ['a']);
+    assert.match(later.note, /^Also\n\n\(The list may be incomplete/);
+    const refused = await capture();
+    assert.deepEqual(refused.proposals, []);
+    assert.match(refused.note, /declined/);
+    assert.equal(s.app.state.calls.filter((c) => c.tool === 'add_workout').length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
 test('the request needs the owner, the header, a body, a key and budget', async () => {
   const s = await setup({ session: async () => ({ status: 'ok', user: { id: 'someone-else', email: null } }) });
   try {
@@ -178,7 +206,11 @@ test('the request needs the owner, the header, a body, a key and budget', async 
   }
   const over = await setup({ used: 5000 });
   try {
-    assert.equal((await over.post('/api/chat/capture', { text: 'x' })).status, 429);
+    const limited = await over.post('/api/chat/capture', { text: 'x' });
+    assert.equal(limited.status, 429);
+    const body = (await limited.json()) as { error: string; resetsAt: string };
+    assert.match(body.error, /It resets on \w+ 1, \d{4}\.$/);
+    assert.match(body.resetsAt, /-01T00:00:00\.000Z$/);
   } finally {
     await over.close();
   }

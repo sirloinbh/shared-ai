@@ -92,7 +92,8 @@ test('the ranges follow the reviews: yesterday, the week ending Sunday evening, 
   assert.deepEqual(insightRange('day', SUNDAY_EVENING), { start: '2026-12-26', end: '2026-12-26' });
   assert.deepEqual(insightRange('week', SUNDAY_EVENING), { start: '2026-12-21', end: '2026-12-27' });
   assert.deepEqual(insightRange('month', SUNDAY_EVENING), { start: '2026-11-01', end: '2026-11-30' });
-  assert.equal(insightRange('week', new Date('2026-12-28T11:30:00Z')), undefined); // Monday
+  assert.deepEqual(insightRange('week', new Date('2026-12-28T11:30:00Z')), { start: '2026-12-21', end: '2026-12-27' }); // Monday: catch-up (#112)
+  assert.equal(insightRange('week', new Date('2026-12-31T03:00:00Z')), undefined); // Thursday
   assert.match(insightPrompt(WORKOUT_WEEKLY, { start: '2026-12-21', end: '2026-12-27' }, 150), /workout-memo, for the week \(Monday to Sunday\) 2026-12-21 to 2026-12-27[\s\S]*at most 150 words/);
 });
 
@@ -133,7 +134,7 @@ test('a job of an app without read tools is skipped; before its time, without a 
     assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, new Date('2026-12-26T11:30:00Z')), 'too-early');
     assert.equal(await runInsight({ ...s.deps, caller: undefined }, WORKOUT_WEEKLY, SUNDAY_EVENING), 'no-claude');
     assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'empty');
-    assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'failed');
+    assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'unreachable');
     assert.equal(s.requests.length, 1 + 1);
     assert.equal(s.store.rows.length, 0);
   } finally {
@@ -196,8 +197,8 @@ test('an insight is stored only when Claude finished it (#109)', async () => {
   }
 });
 
-test('a job whose answer cannot be used is run twice, a failing one three times (#109)', async () => {
-  for (const [answers, runs] of [[Array.from({ length: 5 }, () => message([text('Half')], 'max_tokens')), 2], [[], 3]] as const) {
+test('a job whose answer cannot be used is run twice; one that did not reach Claude waits before the next try (#109, #112)', async () => {
+  for (const [answers, runs] of [[Array.from({ length: 5 }, () => message([text('Half')], 'max_tokens')), 2], [[], 1]] as const) {
     const s = await setup([...answers]);
     try {
       const stop = startInsightScheduler(s.deps, { now: () => SUNDAY_EVENING, jobs: [WORKOUT_WEEKLY], intervalMs: 5 });

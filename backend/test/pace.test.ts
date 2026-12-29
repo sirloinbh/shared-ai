@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import Anthropic from '@anthropic-ai/sdk';
 
-import { BudgetExceededError, ClaudeCaller, type MessagesClient } from '../src/claude.js';
+import { BudgetExceededError, ClaudeCaller, type MessagesClient, limitMessage } from '../src/claude.js';
 import { loadConfig } from '../src/config.js';
 import type { Db } from '../src/db.js';
 import { costUsd, currentPace, cycleBounds, paceOf, priceOf, PRICES, spentSince } from '../src/pace.js';
@@ -113,7 +113,7 @@ test('with a credit, the caller stops at the dollar budget of the cycle and igno
   const params = { model: 'claude-opus-5-5', max_tokens: 10, messages: [{ role: 'user' as const, content: 'hi' }] };
   await caller.create(params); // $4, past the 1-token limit, still allowed
   await caller.create(params); // $8 after this one
-  await assert.rejects(caller.create(params), (err: unknown) => err instanceof BudgetExceededError && err.used === 8 && err.limit === 8);
+  await assert.rejects(caller.create(params), (err: unknown) => err instanceof BudgetExceededError && err.used === 8 && err.limit === 8 && err.resetsAt.toISOString() === '2027-01-19T15:00:00.000Z' && limitMessage(err) === 'The monthly AI limit is reached. It resets on January 20, 2027.');
   assert.equal(calls, 2);
 });
 
