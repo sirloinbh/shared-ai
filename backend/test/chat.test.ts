@@ -777,6 +777,24 @@ test('an error no route caught is a JSON 500 with one error line; a bad body kee
   }
 });
 
+test('a body that is too large is a 413 that names the limit; a failing store is a JSON 500 with one line and no content (#120)', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const s = await setup();
+  try {
+    const large = await post(s, '/api/chat', { ...BODY, messages: [{ role: 'user', content: 'a'.repeat(40_000) }] });
+    assert.deepEqual([large.status, await large.json()], [413, { error: 'The request body must be at most 32 kB' }]);
+    assert.equal(logged.mock.callCount(), 0);
+    s.db.db.query = async () => Promise.reject(new Error('connection lost near "secret words"'));
+    const res = await post(s, '/api/chat', { ...BODY, messages: [{ role: 'user', content: 'secret words' }], conversationId: randomUUID() });
+    assert.deepEqual([res.status, await res.json()], [500, { error: 'Internal error' }]);
+    assert.equal(logged.mock.callCount(), 1);
+    assert.doesNotMatch(String(logged.mock.calls[0]!.arguments[0]), /secret words/);
+    assert.equal(s.requests.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
 test('the shell chat keeps its limit of 8,000 characters (#118)', async () => {
   const s = await setup({ answers: [claudeMessage([text('Hi.')])] });
   const chat = async (length: number) => {
