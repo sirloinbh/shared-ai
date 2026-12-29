@@ -257,14 +257,16 @@ export function createChatRouter(deps: ChatDeps): Router {
 
     let conversationId = body.data.conversationId;
     let history: Anthropic.MessageParam[] = [];
+    let full = false;
     if (conversationId) {
       const loaded = await deps.store.load(conversationId, user.id);
       if (!loaded) return void res.status(404).json({ error: 'Unknown conversation' });
       history = loaded;
+      full = await deps.caller.conversationFull(conversationId);
     } else {
       conversationId = newId();
     }
-    if (history.length >= MAX_HISTORY_MESSAGES) return void res.status(409).json({ error: 'This conversation is too long: start a new one' });
+    if (full || history.length >= MAX_HISTORY_MESSAGES) return void res.status(409).json({ error: 'This conversation is too long: start a new one' });
     if (busy.has(conversationId)) return void res.status(409).json({ error: 'This conversation is still answering' });
     const isOwner = user.id === deps.owner;
     if (!isOwner && (running.get(user.id) ?? 0) >= maxConcurrent) {

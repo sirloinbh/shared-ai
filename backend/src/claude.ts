@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { Db } from './db.js';
 import { logError } from './log.js';
 import { type CreditCycle, cycleBounds, spentSince } from './pace.js';
-import { clientMonthTokens, monthTokens, nextMonthStart, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
+import { clientMonthTokens, lastPromptTokens, monthTokens, nextMonthStart, recordUsage, type UsageRow, userMonthTokens } from './usage.js';
 
 /** The one SDK method this service uses, so a fake can stand in for the client in tests. */
 export type MessagesClient = {
@@ -63,6 +63,9 @@ export function errorCode(err: unknown): string {
   return 'internal';
 }
 
+/** Input tokens after which a conversation takes no new turn: every step of a turn pays for the whole history again. */
+export const MAX_PROMPT_TOKENS = 150_000;
+
 export type ClaudeCallerOptions = {
   client: MessagesClient;
   db: Db;
@@ -115,6 +118,11 @@ export class ClaudeCaller {
     if (!userId || userMonthlyTokenLimit === undefined || this.options.unlimitedUserIds.includes(userId)) return;
     const own = await userMonthTokens(this.options.db, userId, now);
     if (own >= userMonthlyTokenLimit) throw new BudgetExceededError(own, userMonthlyTokenLimit, nextMonthStart(now), 'user');
+  }
+
+  /** True when a conversation's last request was so large that the next turn needs a new conversation (#117). */
+  async conversationFull(conversationId: string): Promise<boolean> {
+    return (await lastPromptTokens(this.options.db, conversationId)) > MAX_PROMPT_TOKENS;
   }
 
   /** One Claude request: budget check, the call, and its usage row. */

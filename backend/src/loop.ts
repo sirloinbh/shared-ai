@@ -121,6 +121,9 @@ export function withoutThinking(messages: readonly Anthropic.MessageParam[]): An
   });
 }
 
+/** Characters of one tool result in the conversation. Every later step and turn sends it again (#117). */
+export const MAX_RESULT_CHARS = 40_000;
+
 /** Runs Claude and the tools it asks for until Claude stops asking. */
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
   const { caller, hub, context, approve } = options;
@@ -179,7 +182,11 @@ async function runTool(
   try {
     const result = await hub.call(use.name, use.input, callContext);
     if (!tool.annotations.readOnlyHint) onChange('made');
-    return done({ type: 'tool_result', tool_use_id: use.id, content: JSON.stringify(result) });
+    const content = JSON.stringify(result);
+    if (content.length <= MAX_RESULT_CHARS) return done({ type: 'tool_result', tool_use_id: use.id, content });
+    // A change that was made must not look failed, or Claude would make it again.
+    if (!tool.annotations.readOnlyHint) return done({ type: 'tool_result', tool_use_id: use.id, content: 'The change was made. Its answer is too long to show.' });
+    return fail(`The result is too long (${content.length} characters, at most ${MAX_RESULT_CHARS}). Ask for less: a shorter date range, a lower limit, or a narrower filter.`);
   } catch (err) {
     if (err instanceof ToolCallError && err.outcomeUnknown) onChange('unknown');
     return fail(err instanceof ToolCallError ? err.message : 'The tool call failed.');
