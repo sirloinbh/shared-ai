@@ -5,7 +5,7 @@
 // credentials, and the header `X-Requested-With: ai-shell` on every POST (a custom header forces a CORS preflight,
 // so a foreign page cannot send it). Only the owner (AI_OWNER_ID) may chat, unless `openToUsers` lets every signed-in user in (#77); tool calls then carry the session user's ID. Events, one JSON object per `data:` line:
 //   start {conversationId}  text {delta}  tool_call {id, app, tool, input, readOnly, needsConfirmation}  tool_result {id, ok, summary}
-//   limit {message, scope}  error {message}  done {conversationId, stopped?}   (stopped: `max_tokens` or `refusal`, an unfinished answer; scope: `user` for the user's own limit, `service` for the shared one)
+//   limit {message, scope, resetsAt}  error {message}  done {conversationId, stopped?}   (stopped: `max_tokens` or `refusal`, an unfinished answer; scope: `user` for the user's own limit, `service` for the shared one)
 // GET /api/chat/usage answers the signed-in user's tokens this month and their limit (#77).
 // `start` comes first: the shell needs the id to answer a confirmation (POST /api/chat/confirm) while the stream is
 // still open, because `done` is sent only after that answer (#907).
@@ -15,7 +15,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import express, { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { ChatStore } from './chat-store.js';
 import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
@@ -356,9 +356,8 @@ export function createChatRouter(deps: ChatDeps): Router {
       await deps.store.saveFailedTurn(conversationId, user.id, progress);
       const failed = (message: string) => failureMessage(message, progress?.change);
       if (err instanceof BudgetExceededError) {
-        const own = err.scope === 'user';
         deps.events?.hit('ai.limit_reached', err.scope);
-        send({ type: 'limit', scope: err.scope, message: failed(own ? 'You have used your monthly AI limit. It resets at the start of next month.' : 'The monthly AI limit is reached. It resets at the start of next month.') });
+        send({ type: 'limit', scope: err.scope, resetsAt: err.resetsAt.toISOString(), message: failed(limitMessage(err)) });
       } else {
         logError('chat_turn_failed', err);
         send({ type: 'error', message: failed(progress?.change ? 'The assistant could not finish.' : 'The assistant could not answer. Try again.') });

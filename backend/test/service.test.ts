@@ -530,7 +530,7 @@ test('a service caller over its monthly cap is refused, and another caller is no
   try {
     assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"done"/);
     const over = await (await s.post('/api/service/chat', BODY)).text();
-    assert.match(over, /"type":"limit","scope":"caller"/);
+    assert.match(over, /"type":"limit","scope":"caller","resetsAt":"\d{4}-\d\d-01T00:00:00\.000Z","message":"The monthly AI limit is reached\. It resets on /);
     assert.equal(s.requests.length, 1);
     assert.match(await (await s.post('/api/service/chat', BODY, { authorization: `Bearer ${OTHER}` })).text(), /"type":"done"/);
   } finally {

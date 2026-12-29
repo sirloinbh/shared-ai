@@ -20,7 +20,7 @@ import { z } from 'zod';
 
 import { CHAT_MAX_TOKENS, chatBodySchema, SYSTEM_PROMPT, summaryOf, textOf, unfinished, userTurn } from './chat.js';
 import type { ChatStore } from './chat-store.js';
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { logError } from './log.js';
@@ -361,7 +361,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       // Only read tools run here, so there is no change to warn about.
       if (stored) await deps.store.saveFailedTurn(conversationId, acting.owner, progress);
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
-      if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, message: 'The monthly AI limit is reached. It resets at the start of next month.' });
+      if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, resetsAt: err.resetsAt.toISOString(), message: limitMessage(err) });
       else {
         logError('service_chat_turn_failed', err, { caller: caller.name });
         send({ type: 'error', message: 'The assistant could not answer. Try again.' });
