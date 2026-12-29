@@ -44,6 +44,12 @@ export function openAppsView(hub: ToolSource): ToolSource {
   };
 }
 
+/** Whether a turn changed data so far: `made`, `unknown` (a write got no answer from its app), or null. */
+export type TurnChange = 'made' | 'unknown' | null;
+
+/** The conversation at a point where every tool_use has its tool_result, so it can be stored and continued. */
+export type TurnProgress = { messages: Anthropic.MessageParam[]; change: TurnChange };
+
 export type ToolLoopHooks = {
   /** Every Claude answer, as it arrives. */
   onMessage?: (message: Anthropic.Message) => void;
@@ -51,6 +57,8 @@ export type ToolLoopHooks = {
   onToolCall?: (use: Anthropic.ToolUseBlock, tool: HubTool) => void;
   /** The tool's result, or the reason it did not run. */
   onToolResult?: (use: Anthropic.ToolUseBlock, result: Anthropic.ToolResultBlockParam) => void;
+  /** After each round of tool results. If a later request fails, this is the history to keep (#110). */
+  onProgress?: (progress: TurnProgress) => void;
 };
 
 export type ToolLoopOptions = {
@@ -75,6 +83,11 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<{ message: 
   const messages: Anthropic.MessageParam[] = [...options.request.messages];
   const tools = claudeTools(hub.list(), options.firstApp);
   const maxRequests = options.maxRequests ?? 10;
+  let change: TurnChange = null;
+  // One change that surely happened outweighs one whose outcome is unknown.
+  const onChange = (next: 'made' | 'unknown') => {
+    if (change !== 'made') change = next;
+  };
   for (let i = 0; ; i++) {
     const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools } : {}) }, context);
     // The whole content goes back, thinking blocks included, so the next request continues the same turn.
@@ -91,9 +104,10 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<{ message: 
       return { message, messages };
     }
     const results: Anthropic.ToolResultBlockParam[] = [];
-    for (const use of uses) results.push(await runTool(hub, use, { client: context.client, ...(context.userId ? { owner: context.userId } : {}) }, approve, options.hooks));
+    for (const use of uses) results.push(await runTool(hub, use, { client: context.client, ...(context.userId ? { owner: context.userId } : {}) }, approve, onChange, options.hooks));
     // All results in one user message, so parallel calls stay parallel.
     messages.push({ role: 'user', content: results });
+    options.hooks?.onProgress?.({ messages: [...messages], change });
   }
 }
 
@@ -102,6 +116,7 @@ async function runTool(
   use: Anthropic.ToolUseBlock,
   callContext: CallContext,
   approve: ToolLoopOptions['approve'],
+  onChange: (change: 'made' | 'unknown') => void,
   hooks?: ToolLoopHooks,
 ): Promise<Anthropic.ToolResultBlockParam> {
   const done = (result: Anthropic.ToolResultBlockParam) => {
@@ -115,8 +130,10 @@ async function runTool(
   if (!tool.annotations.readOnlyHint && !(await approve(tool, use.input, use.id))) return fail('The user did not allow this change.');
   try {
     const result = await hub.call(use.name, use.input, callContext);
+    if (!tool.annotations.readOnlyHint) onChange('made');
     return done({ type: 'tool_result', tool_use_id: use.id, content: JSON.stringify(result) });
   } catch (err) {
+    if (err instanceof ToolCallError && err.outcomeUnknown) onChange('unknown');
     return fail(err instanceof ToolCallError ? err.message : 'The tool call failed.');
   }
 }
