@@ -122,6 +122,31 @@ test('an app that stops answering drops out, comes back when it answers, and eac
   }
 });
 
+test('the hub tells an app that is down apart from an unknown tool, and remembers its tools (#119)', async () => {
+  const app = await startFakeApp('workout-memo', publicKey);
+  try {
+    // study-log never answered since the start; no list is known, only its prefix.
+    const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }, { name: 'study-log', url: 'http://127.0.0.1:9' }], signer, owner: 'user-1', log: quiet });
+    await hub.refresh();
+    assert.deepEqual(hub.downTools(), []);
+    assert.equal(hub.downApp('workout_memo__nothing_here'), undefined);
+    assert.equal(hub.downApp('study_log__list_logs'), 'study-log');
+    const status = (name: string) => hub.call(name, {}, { client: 'stdio' }).then(() => 200, (err: ToolCallError) => [err.status, err.message]);
+    assert.deepEqual(await status('workout_memo__nothing_here'), [404, 'Unknown tool workout_memo__nothing_here']);
+    app.state.down = true;
+    await hub.refresh();
+    assert.deepEqual(hub.list(), []);
+    assert.deepEqual(hub.downTools().map((t) => t.tool).sort(), ['add_workout', 'list_workouts']);
+    assert.deepEqual(await status('workout_memo__list_workouts'), [503, 'workout-memo is not answering now. Try again in a few minutes.']);
+    app.state.down = false;
+    await hub.refresh();
+    assert.deepEqual(hub.downTools(), []);
+    assert.equal(await status('workout_memo__list_workouts'), 200);
+  } finally {
+    await app.close();
+  }
+});
+
 test('a call goes to the app with a token for that app, the client, and only the scope the tool needs', async () => {
   const app = await startFakeApp('workout-memo', publicKey);
   try {
@@ -149,7 +174,7 @@ test('the app decides the scope; its refusal and unknown tools come back as Tool
     // A scope the caller does not hold is not granted; the app refuses the call.
     await assert.rejects(
       hub.call('workout_memo__add_workout', {}, { client: 'ai-shell', scopes: ['workout-memo:read', 'study-log:write'] }),
-      (err: unknown) => err instanceof ToolCallError && err.status === 403 && /workout-memo:write/.test(err.message),
+      (err: unknown) => err instanceof ToolCallError && err.status === 502 && /^workout-memo refused .*workout-memo:write/.test(err.message),
     );
     await assert.rejects(hub.call('workout_memo__nothing', {}, { client: 'stdio' }), (err: unknown) => err instanceof ToolCallError && err.status === 404);
     app.state.down = true;

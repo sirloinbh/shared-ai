@@ -29,11 +29,13 @@ export type AppOptions = {
 
 /** What a route did not catch: a request error (a bad or too large body) keeps its status, anything else is a logged 500. */
 const onError: ErrorRequestHandler = (err: unknown, req, res, next) => {
-  const status = (err as { status?: unknown } | null)?.status;
+  const { status, limit } = (err ?? {}) as { status?: unknown; limit?: unknown };
   const known = typeof status === 'number' && status >= 400 && status < 500 ? status : undefined;
   if (known === undefined) logError('request_error', err, { method: req.method, path: req.path });
   if (res.headersSent) return next(err);
-  res.status(known ?? 500).json({ error: known === undefined ? 'Internal error' : known === 413 ? 'The request body is too large' : 'Invalid request' });
+  // The body parser puts its limit on the error, in bytes.
+  const tooLarge = typeof limit === 'number' ? `The request body must be at most ${Math.floor(limit / 1024)} kB` : 'The request body is too large';
+  res.status(known ?? 500).json({ error: known === undefined ? 'Internal error' : known === 413 ? tooLarge : 'Invalid request' });
 };
 
 /** The HTTP API: the health check and, when `chat` is given, the AI shell's /api/chat. */

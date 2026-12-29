@@ -1,5 +1,5 @@
 // Scheduled insights for each app (#92, project-standards #1718). A job reads one app through that app's read-only tools
-// and writes a short insight for a period: yesterday (from 07:00 Asia/Seoul), the past week (from Sunday 20:00), or the
+// and writes a short insight for a period: yesterday (from 07:00 Asia/Seoul), the past week (from Sunday 20:00, until Wednesday 20:00 when it was missed), or the
 // past month (from 09:00 on the 1st), the same times as the reviews. One row per job and period: a stored row stops a
 // second run. A job whose app serves no read tool is skipped. The pace of the credit cycle (pace.ts, ADR-0036) picks the
 // model and the length; with the usable credit spent, the jobs pause. home reads new insights through
@@ -10,7 +10,7 @@ import type { HubTool, ToolHub } from './hub.js';
 import type { ToolSource } from './loop.js';
 import type { CreditCycle, Period } from './pace.js';
 import { type Range, reviewRange } from './period-review.js';
-import { attemptsUsed, MAX_ATTEMPTS, runAndStore, type RunResult } from './scheduled-run.js';
+import { Attempts, runAndStore, type RunResult } from './scheduled-run.js';
 import { readOnlyView, reviewWeek } from './weekly-review.js';
 
 export type InsightJob = { id: string; app: string; period: Period; title: string; ask: string };
@@ -109,7 +109,7 @@ export async function insightsSince(db: Db, since: Date, apps: readonly string[]
 
 /** Checks every `intervalMs` (default 10 minutes) and runs each due job once, one after another; a failing job at most 3 times. */
 export function startInsightScheduler(deps: InsightDeps, options: { intervalMs?: number; now?: () => Date; jobs?: readonly InsightJob[] } = {}) {
-  const attempts = new Map<string, number>();
+  const attempts = new Attempts();
   let running = false;
   const tick = async () => {
     if (running) return;
@@ -119,10 +119,11 @@ export function startInsightScheduler(deps: InsightDeps, options: { intervalMs?:
       for (const job of options.jobs ?? INSIGHT_JOBS) {
         const range = insightRange(job.period, now);
         const key = range && `${job.id}:${range.start}`;
-        if (!key || (attempts.get(key) ?? 0) >= MAX_ATTEMPTS) continue;
+        if (!key || !attempts.due(key, now)) continue;
         const result = await runInsight(deps, job, now);
-        attempts.set(key, (attempts.get(key) ?? 0) + attemptsUsed(result));
-        if (result === 'paused' || result === 'budget') break; // The rest would pause too; try again next tick.
+        attempts.record(key, result, now);
+        // The rest would most likely end the same way; go on with the next tick.
+        if (result === 'paused' || result === 'budget' || result === 'unreachable') break;
       }
     } finally {
       running = false;
