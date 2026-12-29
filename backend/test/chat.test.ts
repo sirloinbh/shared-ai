@@ -748,3 +748,17 @@ test('an error no route caught is a JSON 500 with one error line; a bad body kee
     await s.close();
   }
 });
+
+test('the shell chat keeps its limit of 8,000 characters (#118)', async () => {
+  const s = await setup({ answers: [claudeMessage([text('Hi.')])] });
+  const chat = async (length: number) => {
+    const res = await post(s, '/api/chat', { ...BODY, messages: [{ role: 'user', content: 'a'.repeat(length) }] });
+    await res.text();
+    return res.status;
+  };
+  try {
+    assert.deepEqual([await chat(8000), await chat(8001)], [200, 400]);
+  } finally {
+    await s.close();
+  }
+});
