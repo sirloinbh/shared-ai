@@ -5,7 +5,7 @@
 // credentials, and the header `X-Requested-With: ai-shell` on every POST (a custom header forces a CORS preflight,
 // so a foreign page cannot send it). Only the owner (AI_OWNER_ID) may chat, unless `openToUsers` lets every signed-in user in (#77); tool calls then carry the session user's ID. Events, one JSON object per `data:` line:
 //   start {conversationId}  text {delta}  tool_call {id, app, tool, input, readOnly, needsConfirmation}  tool_result {id, ok, summary}
-//   limit {message, scope}  error {message}  done {conversationId, stopped?}   (stopped: `max_tokens` or `refusal`, an unfinished answer; scope: `user` for the user's own limit, `service` for the shared one)
+//   limit {message, scope, resetsAt}  error {message}  done {conversationId, stopped?}   (stopped: `max_tokens` or `refusal`, an unfinished answer; scope: `user` for the user's own limit, `service` for the shared one)
 // GET /api/chat/usage answers the signed-in user's tokens this month and their limit (#77).
 // `start` comes first: the shell needs the id to answer a confirmation (POST /api/chat/confirm) while the stream is
 // still open, because `done` is sent only after that answer (#907).
@@ -15,12 +15,12 @@ import type Anthropic from '@anthropic-ai/sdk';
 import express, { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { ChatStore } from './chat-store.js';
 import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
 import { logError } from './log.js';
-import { openAppsView, runToolLoop, type TurnChange, type TurnProgress } from './loop.js';
+import { openAppsView, runToolLoop, type TurnChange, type TurnProgress, withoutThinking } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
 import type { SecurityEventSink } from './security-events.js';
 import { monthStart, userMonthTokens } from './usage.js';
@@ -92,15 +92,24 @@ export function todayInSeoul(now: Date): { date: string; weekday: string } {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, weekday: get('weekday') };
 }
 
-export function systemPrompt(app: string, page: string, now: Date): string {
+/**
+ * The same text for every turn (#113): Claude's thinking blocks are bound to the system prompt they were made with, so
+ * what changes between turns (the date, the app, the page) is in the user message instead (`userTurn`).
+ */
+export const SYSTEM_PROMPT = [
+  "You are the assistant of the user of a small portfolio of personal apps. You can read and change the user's own data in the apps through your tools.",
+  'Each user message starts with a <context> block that the system adds: the date and where the user is at that moment. The newest one applies.',
+  'Use the date in it for "today", "this week", "latest" and other relative dates instead of asking for a date.',
+  "When a request names no app, it means the app in the newest <context>: use the tools of that app and do not read or change another app's data unless the user names that app or asks about more than one app.",
+  'The system asks the user before any tool that changes data runs, so call the tool directly; do not ask for permission in text.',
+  'Answer briefly, in the language the user writes in. Say so plainly when a tool failed or the user refused a change.',
+].join('\n');
+
+/** The user's message of one turn, after a block with the date, the app and the page. Both go into the history. */
+export function userTurn(context: { app: string; page: string }, now: Date, text: string): Anthropic.MessageParam {
   const today = todayInSeoul(now);
-  return [
-    "You are the assistant of the user of a small portfolio of personal apps. You can read and change the user's own data in the apps through your tools.",
-    `Today is ${today.date} (${today.weekday}) in the user's time zone, Asia/Seoul. Use it for "today", "this week", "latest" and other relative dates instead of asking for a date.`,
-    `The user is in the app "${app}" on the page "${page}". When a request names no app, it means this one: use the tools of "${app}" and do not read or change another app's data unless the user names that app or asks about more than one app.`,
-    'The system asks the user before any tool that changes data runs, so call the tool directly; do not ask for permission in text.',
-    'Answer briefly, in the language the user writes in. Say so plainly when a tool failed or the user refused a change.',
-  ].join('\n');
+  const where = `<context>\nToday is ${today.date} (${today.weekday}) in the user's time zone, Asia/Seoul.\nThe user is in the app "${context.app}" on the page "${context.page}".\n</context>`;
+  return { role: 'user', content: [{ type: 'text', text: where }, { type: 'text', text }] };
 }
 
 export const textOf = (message: Anthropic.Message) =>
@@ -248,14 +257,16 @@ export function createChatRouter(deps: ChatDeps): Router {
 
     let conversationId = body.data.conversationId;
     let history: Anthropic.MessageParam[] = [];
+    let full = false;
     if (conversationId) {
       const loaded = await deps.store.load(conversationId, user.id);
       if (!loaded) return void res.status(404).json({ error: 'Unknown conversation' });
       history = loaded;
+      full = await deps.caller.conversationFull(conversationId);
     } else {
       conversationId = newId();
     }
-    if (history.length >= MAX_HISTORY_MESSAGES) return void res.status(409).json({ error: 'This conversation is too long: start a new one' });
+    if (full || history.length >= MAX_HISTORY_MESSAGES) return void res.status(409).json({ error: 'This conversation is too long: start a new one' });
     if (busy.has(conversationId)) return void res.status(409).json({ error: 'This conversation is still answering' });
     const isOwner = user.id === deps.owner;
     if (!isOwner && (running.get(user.id) ?? 0) >= maxConcurrent) {
@@ -318,7 +329,7 @@ export function createChatRouter(deps: ChatDeps): Router {
       const { messages, stopReason } = await runToolLoop({
         caller: deps.caller,
         hub: isOwner ? deps.hub : openAppsView(deps.hub),
-        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
+        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
         firstApp: context.app,
         context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell', userTokenLimit: limitFor(user) },
         approve: async (tool, _input, id) => {
@@ -347,9 +358,8 @@ export function createChatRouter(deps: ChatDeps): Router {
       await deps.store.saveFailedTurn(conversationId, user.id, progress);
       const failed = (message: string) => failureMessage(message, progress?.change);
       if (err instanceof BudgetExceededError) {
-        const own = err.scope === 'user';
         deps.events?.hit('ai.limit_reached', err.scope);
-        send({ type: 'limit', scope: err.scope, message: failed(own ? 'You have used your monthly AI limit. It resets at the start of next month.' : 'The monthly AI limit is reached. It resets at the start of next month.') });
+        send({ type: 'limit', scope: err.scope, resetsAt: err.resetsAt.toISOString(), message: failed(limitMessage(err)) });
       } else {
         logError('chat_turn_failed', err);
         send({ type: 'error', message: failed(progress?.change ? 'The assistant could not finish.' : 'The assistant could not answer. Try again.') });

@@ -4,12 +4,12 @@ import test from 'node:test';
 
 import Anthropic from '@anthropic-ai/sdk';
 
-import { BudgetExceededError, ClaudeCaller, errorCode, type MessagesClient } from '../src/claude.js';
+import { BudgetExceededError, ClaudeCaller, errorCode, type MessagesClient, limitMessage } from '../src/claude.js';
 import { type Db, MIGRATIONS } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
-import { claudeTools, runToolLoop } from '../src/loop.js';
+import { claudeTools, MAX_RESULT_CHARS, runToolLoop, type ToolSource } from '../src/loop.js';
 import { createSigner } from '../src/signing.js';
-import { monthStart, monthTokens } from '../src/usage.js';
+import { monthStart, nextMonthStart, monthTokens } from '../src/usage.js';
 import { startFakeApp } from './fake-app.js';
 
 type Row = Record<string, unknown> & { created_at: Date };
@@ -138,10 +138,16 @@ test('the budget counts only this calendar month (UTC)', async () => {
   const { client } = fakeClient([message({}), message({})]);
   const caller = new ClaudeCaller({ client, db, monthlyTokenLimit: 132, now: () => now });
   await caller.create(params);
-  await assert.rejects(caller.create(params), BudgetExceededError);
+  await assert.rejects(caller.create(params), (err: unknown) => err instanceof BudgetExceededError && err.resetsAt.toISOString() === '2026-11-01T00:00:00.000Z' && limitMessage(err) === 'The monthly AI limit is reached. It resets on November 1, 2026.');
   now = new Date('2026-11-01T00:00:01Z');
   await caller.create(params);
   assert.deepEqual(monthStart(new Date('2026-11-18T05:00:00Z')), new Date('2026-11-01T00:00:00Z'));
+});
+
+test('a limit reached in December resets in January, and a user is told it is their own (#115)', () => {
+  const resetsAt = nextMonthStart(new Date('2026-12-31T23:59:59Z'));
+  assert.equal(resetsAt.toISOString(), '2027-01-01T00:00:00.000Z');
+  assert.equal(limitMessage(new BudgetExceededError(1, 1, resetsAt, 'user')), 'You have used your monthly AI limit. It resets on January 1, 2027.');
 });
 
 test('inside a tool loop the guard runs before every Claude request', async () => {
@@ -241,6 +247,27 @@ test('the last allowed request cannot use tools, and a call it still makes gets 
   } finally {
     await app.close();
   }
+});
+
+test('a tool result over the cap becomes an error that asks for less, but a change that was made is not an error (#117)', async () => {
+  const tool = (name: string, readOnlyHint: boolean) => ({ name, app: 'x-app', tool: name, description: '', inputSchema: {}, scope: `x-app:${readOnlyHint ? 'read' : 'write'}`, annotations: { readOnlyHint, destructiveHint: !readOnlyHint } });
+  const tools = [tool('fits', true), tool('too_long', true), tool('write_long', false)];
+  // JSON adds two quotes, so the first result is exactly at the cap.
+  const answers: Record<string, string> = { fits: 'a'.repeat(MAX_RESULT_CHARS - 2), too_long: 'a'.repeat(MAX_RESULT_CHARS - 1), write_long: 'a'.repeat(MAX_RESULT_CHARS) };
+  const hub: ToolSource = { list: () => tools, get: (name) => tools.find((t) => t.name === name), call: async (name) => answers[name] };
+  const use = (name: string) => ({ type: 'tool_use', id: name, name, input: {}, caller: { type: 'direct' } }) as Anthropic.ToolUseBlock;
+  const { client, requests } = fakeClient([message({ stop_reason: 'tool_use', content: tools.map((t) => use(t.name)) }), message({})]);
+  const caller = new ClaudeCaller({ client, db: fakeDb().db, monthlyTokenLimit: 10_000 });
+  let change: unknown;
+  await runToolLoop({ caller, hub, request: params, context: { client: 'ai-shell' }, approve: async () => true, hooks: { onProgress: (p) => (change = p.change) } });
+  const [fits, tooLong, write] = requests[1]!.messages.at(-1)!.content as Anthropic.ToolResultBlockParam[];
+  assert.equal(String(fits!.content).length, MAX_RESULT_CHARS);
+  assert.equal(fits!.is_error, undefined);
+  assert.equal(tooLong!.is_error, true);
+  assert.match(String(tooLong!.content), /too long \(40001 characters, at most 40000\).*shorter date range/);
+  assert.equal(write!.is_error, undefined);
+  assert.match(String(write!.content), /^The change was made/);
+  assert.equal(change, 'made');
 });
 
 test('a usage row that cannot be written is logged and the answer is still returned', async () => {
