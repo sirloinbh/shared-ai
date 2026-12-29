@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
@@ -68,7 +68,7 @@ const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use
 
 type Setup = { base: string; app: Awaited<ReturnType<typeof startFakeApp>>; requests: Anthropic.MessageCreateParamsNonStreaming[]; db: ReturnType<typeof fakeDb>; close: () => Promise<void> };
 
-async function setup(options: { appName?: string; answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
+async function setup(options: { appName?: string; answers?: Anthropic.Message[]; session?: SessionCheck; usedTokens?: number; userTokens?: Record<string, number>; openToUsers?: boolean; userLimit?: number; noClaude?: boolean; confirmMs?: number; turnsPerMinute?: number; maxConcurrent?: number; events?: ChatDeps['events']; planTokenLimits?: Record<string, number> } = {}): Promise<Setup> {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const appName = options.appName ?? 'workout-memo';
@@ -96,6 +96,7 @@ async function setup(options: { appName?: string; answers?: Anthropic.Message[];
     owner: OWNER,
     openToUsers: options.openToUsers,
     userTurnsPerMinute: options.turnsPerMinute,
+    userMaxConcurrent: options.maxConcurrent,
     userMonthlyTokenLimit: options.userLimit,
     planTokenLimits: options.planTokenLimits,
     events: options.events,
@@ -104,7 +105,8 @@ async function setup(options: { appName?: string; answers?: Anthropic.Message[];
     rootDomain: 'daysofme.com',
     confirmMs: options.confirmMs,
     keepAliveMs: 60_000,
-    newId: () => '11111111-1111-4111-8111-111111111111',
+    // The same ID each time, unless turns run side by side.
+    newId: options.maxConcurrent ? randomUUID : () => '11111111-1111-4111-8111-111111111111',
     // 01:30 on 2026-11-21 in Seoul, still 2026-11-20 in UTC.
     now: () => new Date('2026-11-20T16:30:00Z'),
   };
@@ -337,6 +339,32 @@ test('a conversation is stored for its owner and loads for no one else', async (
     assert.equal(events.at(-1)!.type, 'done');
     // The store only loads a conversation for its owner.
     assert.equal(await new ChatStore(s.db.db).load('11111111-1111-4111-8111-111111111111', 'someone-else'), null);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a refused first turn leaves no row, and a row that cannot be created frees the slot (#106)', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const s = await setup({ openToUsers: true, session: asUser('user-2'), confirmMs: 60_000, answers: [claudeMessage([toolUse('t1', 'study_log__add_workout', { date: '2026-01-01' })], 'tool_use')], maxConcurrent: 1, appName: 'study-log' });
+  try {
+    const query = s.db.db.query;
+    s.db.db.query = async <R>(sql: string, values?: unknown[]) => {
+      if (/insert into chat_conversations/.test(sql)) throw new Error('db down');
+      return query<R>(sql, values);
+    };
+    // The only slot is free again after each failure, so the second one is not a 429.
+    for (let i = 0; i < 2; i += 1) assert.equal((await post(s, '/api/chat', BODY)).status, 500);
+    s.db.db.query = query;
+    s.db.conversations.clear();
+    const first = await post(s, '/api/chat', BODY);
+    assert.equal(first.status, 200);
+    // The first turn waits for Allow and holds the slot.
+    const held = await readUntil(first, (e) => e.type === 'tool_call');
+    assert.equal(s.db.conversations.size, 1);
+    assert.equal((await post(s, '/api/chat', BODY)).status, 429);
+    assert.equal(s.db.conversations.size, 1);
+    await held.reader.cancel();
   } finally {
     await s.close();
   }
