@@ -11,7 +11,7 @@ import { ClaudeCaller, type MessagesClient } from '../src/claude.js';
 import { type Db, MIGRATIONS } from '../src/db.js';
 import { ToolHub } from '../src/hub.js';
 import { createSigner } from '../src/signing.js';
-import { latestReview, readOnlyView, reviewPrompt, reviewWeek, runWeeklyReview } from '../src/weekly-review.js';
+import { latestReview, readOnlyView, reviewPrompt, reviewWeek, runWeeklyReview, startWeeklyReviewScheduler } from '../src/weekly-review.js';
 import { startFakeApp } from './fake-app.js';
 
 const OWNER = 'user-1';
@@ -34,11 +34,11 @@ const text = (t: string) => ({ type: 'text', text: t, citations: null }) as Anth
 const toolUse = (id: string, name: string, input: unknown) => ({ type: 'tool_use', id, name, input, caller: { type: 'direct' } }) as Anthropic.ContentBlock;
 
 /** weekly_reviews and ai_usage over memory. */
-function fakeDb(used = 0) {
+function fakeDb(used: () => number = () => 0) {
   const reviews = new Map<string, { weekEnd: string; body: string }>();
   const db: Db = {
     query: async <R>(sql: string, values: unknown[] = []) => {
-      if (/sum\(input_tokens/.test(sql)) return { rows: [{ total: String(used) }] as R[] };
+      if (/sum\(input_tokens/.test(sql)) return { rows: [{ total: String(used()) }] as R[] };
       if (/insert into ai_usage/.test(sql)) return { rows: [] as R[] };
       if (/select 1 from weekly_reviews/.test(sql)) return { rows: (reviews.has(values[0] as string) ? [{}] : []) as R[] };
       if (/insert into weekly_reviews/.test(sql)) {
@@ -55,13 +55,13 @@ function fakeDb(used = 0) {
   return { db, reviews };
 }
 
-async function setup(options: { answers?: Anthropic.Message[]; used?: number } = {}) {
+async function setup(options: { answers?: Anthropic.Message[]; used?: number | (() => number) } = {}) {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
   const hub = new ToolHub({ apps: [{ name: 'workout-memo', url: app.url }], signer, owner: OWNER, log: () => {} });
   await hub.refresh();
-  const store = fakeDb(options.used);
+  const store = fakeDb(typeof options.used === 'function' ? options.used : () => (options.used as number | undefined) ?? 0);
   const answers = [...(options.answers ?? [])];
   const requests: Anthropic.MessageCreateParamsNonStreaming[] = [];
   const client: MessagesClient = {
@@ -81,7 +81,9 @@ async function setup(options: { answers?: Anthropic.Message[]; used?: number } =
 test('the review week is the Monday to Sunday that ends on Sunday evening, and not before', () => {
   assert.deepEqual(reviewWeek(SUNDAY_EVENING), { weekStart: '2026-11-16', weekEnd: '2026-11-22' });
   assert.equal(reviewWeek(new Date('2026-11-22T10:30:00Z')), undefined); // 19:30 Sunday
-  assert.equal(reviewWeek(new Date('2026-11-23T11:30:00Z')), undefined); // Monday
+  // A missed week is still due until Wednesday 20:00 (#112).
+  for (const late of ['2026-11-22T15:00:00Z', '2026-11-23T11:30:00Z', '2026-11-25T10:59:00Z']) assert.deepEqual(reviewWeek(new Date(late)), { weekStart: '2026-11-16', weekEnd: '2026-11-22' }, late);
+  for (const over of ['2026-11-25T11:00:00Z', '2026-11-28T11:30:00Z']) assert.equal(reviewWeek(new Date(over)), undefined, over);
   assert.match(reviewPrompt({ weekStart: '2026-11-16', weekEnd: '2026-11-22' }), /2026-11-16 to 2026-11-22/);
 });
 
@@ -125,8 +127,29 @@ test('nothing runs before Sunday 20:00, without a key, over the budget, or with 
 test('a failing Claude request is reported as failed, not thrown', async () => {
   const s = await setup({ answers: [] });
   try {
-    assert.equal(await runWeeklyReview(s.deps, SUNDAY_EVENING), 'failed');
+    assert.equal(await runWeeklyReview(s.deps, SUNDAY_EVENING), 'unreachable');
   } finally {
+    await s.close();
+  }
+});
+
+test('a week over the budget on Sunday is written on Monday, once (#112)', async () => {
+  let now = SUNDAY_EVENING;
+  let used = 5000;
+  const s = await setup({ used: () => used, answers: [message([text('Late, but here.')]), message([text('Twice?')])] });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const stop = startWeeklyReviewScheduler(s.deps, { now: () => now, intervalMs: 5 });
+  try {
+    await wait(60);
+    assert.equal(s.requests.length, 0);
+    now = new Date('2026-11-23T03:00:00Z');
+    used = 0;
+    for (let i = 0; i < 100 && s.store.reviews.size === 0; i++) await wait(10);
+    await wait(30);
+    assert.deepEqual([...s.store.reviews], [['2026-11-16', { weekEnd: '2026-11-22', body: 'Late, but here.' }]]);
+    assert.equal(s.requests.length, 1);
+  } finally {
+    stop();
     await s.close();
   }
 });
