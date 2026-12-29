@@ -1,10 +1,10 @@
 import Anthropic from '@anthropic-ai/sdk';
-import pg from 'pg';
 
 import { createApp } from './app.js';
 import { ChatStore } from './chat-store.js';
 import { ClaudeCaller } from './claude.js';
 import { loadConfig } from './config.js';
+import { createPool } from './db.js';
 import { ToolHub } from './hub.js';
 import { securityEventsFor } from './security-events.js';
 import { createSessionCheck } from './session.js';
@@ -14,7 +14,7 @@ import { latestPeriodReview, startPeriodReviewScheduler, type StoredPeriod } fro
 import { latestReview, startWeeklyReviewScheduler } from './weekly-review.js';
 
 const config = loadConfig();
-const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 5 });
+const pool = createPool(config.databaseUrl);
 // Security events for shared-security (#1606): off (a no-op) until both SECURITY_EVENTS_URL and SECURITY_EVENTS_TOKEN are set.
 const events = securityEventsFor(config.securityEventsUrl, config.securityEventsToken);
 const hub = new ToolHub({ apps: config.apps, signer: createSigner(config.signingKey), owner: config.owner });
