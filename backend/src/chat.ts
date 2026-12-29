@@ -20,7 +20,7 @@ import type { ChatStore } from './chat-store.js';
 import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
 import { logError } from './log.js';
-import { openAppsView, runToolLoop, type TurnChange, type TurnProgress } from './loop.js';
+import { openAppsView, runToolLoop, type TurnChange, type TurnProgress, withoutThinking } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
 import type { SecurityEventSink } from './security-events.js';
 import { monthStart, userMonthTokens } from './usage.js';
@@ -92,15 +92,24 @@ export function todayInSeoul(now: Date): { date: string; weekday: string } {
   return { date: `${get('year')}-${get('month')}-${get('day')}`, weekday: get('weekday') };
 }
 
-export function systemPrompt(app: string, page: string, now: Date): string {
+/**
+ * The same text for every turn (#113): Claude's thinking blocks are bound to the system prompt they were made with, so
+ * what changes between turns (the date, the app, the page) is in the user message instead (`userTurn`).
+ */
+export const SYSTEM_PROMPT = [
+  "You are the assistant of the user of a small portfolio of personal apps. You can read and change the user's own data in the apps through your tools.",
+  'Each user message starts with a <context> block that the system adds: the date and where the user is at that moment. The newest one applies.',
+  'Use the date in it for "today", "this week", "latest" and other relative dates instead of asking for a date.',
+  "When a request names no app, it means the app in the newest <context>: use the tools of that app and do not read or change another app's data unless the user names that app or asks about more than one app.",
+  'The system asks the user before any tool that changes data runs, so call the tool directly; do not ask for permission in text.',
+  'Answer briefly, in the language the user writes in. Say so plainly when a tool failed or the user refused a change.',
+].join('\n');
+
+/** The user's message of one turn, after a block with the date, the app and the page. Both go into the history. */
+export function userTurn(context: { app: string; page: string }, now: Date, text: string): Anthropic.MessageParam {
   const today = todayInSeoul(now);
-  return [
-    "You are the assistant of the user of a small portfolio of personal apps. You can read and change the user's own data in the apps through your tools.",
-    `Today is ${today.date} (${today.weekday}) in the user's time zone, Asia/Seoul. Use it for "today", "this week", "latest" and other relative dates instead of asking for a date.`,
-    `The user is in the app "${app}" on the page "${page}". When a request names no app, it means this one: use the tools of "${app}" and do not read or change another app's data unless the user names that app or asks about more than one app.`,
-    'The system asks the user before any tool that changes data runs, so call the tool directly; do not ask for permission in text.',
-    'Answer briefly, in the language the user writes in. Say so plainly when a tool failed or the user refused a change.',
-  ].join('\n');
+  const where = `<context>\nToday is ${today.date} (${today.weekday}) in the user's time zone, Asia/Seoul.\nThe user is in the app "${context.app}" on the page "${context.page}".\n</context>`;
+  return { role: 'user', content: [{ type: 'text', text: where }, { type: 'text', text }] };
 }
 
 export const textOf = (message: Anthropic.Message) =>
@@ -318,7 +327,7 @@ export function createChatRouter(deps: ChatDeps): Router {
       const { messages, stopReason } = await runToolLoop({
         caller: deps.caller,
         hub: isOwner ? deps.hub : openAppsView(deps.hub),
-        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: systemPrompt(context.app, context.page, (deps.now ?? (() => new Date()))()), messages: [...history, { role: 'user', content: input[0]!.content }] },
+        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
         firstApp: context.app,
         context: { conversationId, userId: user.id, app: context.app, page: context.page, client: 'ai-shell', userTokenLimit: limitFor(user) },
         approve: async (tool, _input, id) => {
