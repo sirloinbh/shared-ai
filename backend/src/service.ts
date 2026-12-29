@@ -69,6 +69,8 @@ const MAX_PROMPT_CHARS = 60_000;
 /** JSON body of /service/chat: 60,000 characters of 3 bytes each (Korean), plus escapes and the other fields. */
 const CHAT_BODY_KB = 256;
 const BODY_KB = 32;
+/** Seconds a caller should wait when an app does not answer: a restart takes less, and the hub reads the lists every 3 minutes. */
+const APP_RETRY_SECONDS = '60';
 const ServiceBodySchema = chatBodySchema(MAX_PROMPT_CHARS);
 
 /** The 400 text for a chat body: the first wrong field, with the limit when it is too long. Never the value. */
@@ -189,7 +191,15 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       return reply(acting.status, { error: acting.error });
     }
     const tool = deps.hub.get(name);
-    if (!tool) return reply(404, { error: `Unknown tool ${name}` });
+    if (!tool) {
+      const down = deps.hub.downApp(name);
+      if (!down) return reply(404, { error: `Unknown tool ${name}` });
+      // The same limits as for a live app, so the answer tells nobody about an app they may not use.
+      if (acting.owner !== deps.owner && !openToAll(down)) return refuse('owner_only', { error: `Tool ${name} is not available to this user` });
+      if (caller.apps !== null && !caller.apps.includes(down)) return refuse('not_available', { error: `Tool ${name} is not available to this caller` });
+      res.set('Retry-After', APP_RETRY_SECONDS);
+      return reply(503, { error: `${down} is not answering now. Try again in a few minutes.` });
+    }
     // A write tool runs only when it is on this caller's write list; every other tool that changes data is refused.
     const write = !tool.annotations.readOnlyHint || !tool.scope.endsWith(':read');
     if (acting.owner !== deps.owner && !openToAll(tool.app)) return refuse('owner_only', { error: `Tool ${name} is not available to this user` });
@@ -201,6 +211,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       const result = write ? await deps.hub.call(name, input ?? {}, { ...context, scopes: [tool.scope] }) : await viewFor(deps.hub, caller).call(name, input ?? {}, context);
       return reply(200, { result });
     } catch (err) {
+      // Not for a change that may have been made: trying again could make it twice.
+      if (err instanceof ToolCallError && err.status === 503 && !err.outcomeUnknown) res.set('Retry-After', APP_RETRY_SECONDS);
       if (err instanceof ToolCallError) return reply(err.status >= 400 && err.status < 600 ? err.status : 502, { error: err.message });
       logError('service_tool_failed', err, { caller: caller.name, tool: name });
       return reply(500, { error: 'The tool call failed' });

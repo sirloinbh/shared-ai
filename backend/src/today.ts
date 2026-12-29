@@ -2,7 +2,8 @@
 //   POST /api/chat/today  {} -> { cards: [{ app, summary } | { app, error }] }
 // Every app registers the read-only `today_summary` tool (docs/ai-tools.md in project-standards). This route calls it on
 // each app that lists it, in parallel, checks the answer against the contract and returns one card per app; an app that
-// does not answer, or answers something else, becomes an error card so the rest still show. The route lives under
+// does not answer (also one that served the tool before and is down now, #119), or answers something else, becomes an error
+// card so the rest still show. The route lives under
 // /api/chat so the AI shell's guard covers it (CORS for <app>.<root domain> with credentials, POST only, the header
 // `X-Requested-With: ai-shell`); the owner's shared session is checked here.
 import { type Request, Router } from 'express';
@@ -14,7 +15,7 @@ import type { SessionCheck } from './session.js';
 
 export type TodayDeps = {
   session: SessionCheck;
-  hub: Pick<ToolHub, 'list' | 'call'>;
+  hub: Pick<ToolHub, 'list' | 'call' | 'downTools'>;
   owner: string;
 };
 
@@ -28,13 +29,12 @@ export const SummarySchema = z.object({
 export type TodaySummary = z.infer<typeof SummarySchema>;
 export type TodayCard = { app: string; summary: TodaySummary } | { app: string; error: string };
 
-/** The apps that list a read-only `today_summary` tool. */
-export const summaryTools = (hub: Pick<ToolHub, 'list'>): HubTool[] =>
-  hub.list().filter((t) => t.tool === 'today_summary' && t.annotations.readOnlyHint && t.scope.endsWith(':read'));
+/** The read-only `today_summary` tools in a list. */
+export const summaryTools = (tools: readonly HubTool[]): HubTool[] => tools.filter((t) => t.tool === 'today_summary' && t.annotations.readOnlyHint && t.scope.endsWith(':read'));
 
-export async function collectCards(hub: Pick<ToolHub, 'list' | 'call'>): Promise<TodayCard[]> {
+export async function collectCards(hub: TodayDeps['hub']): Promise<TodayCard[]> {
   const cards = await Promise.all(
-    summaryTools(hub).map(async (tool): Promise<TodayCard> => {
+    summaryTools(hub.list()).map(async (tool): Promise<TodayCard> => {
       try {
         const parsed = SummarySchema.safeParse(await hub.call(tool.name, {}, { client: 'home' }));
         return parsed.success ? { app: tool.app, summary: parsed.data } : { app: tool.app, error: 'The app answered in an unexpected shape' };
@@ -43,6 +43,7 @@ export async function collectCards(hub: Pick<ToolHub, 'list' | 'call'>): Promise
       }
     }),
   );
+  for (const tool of summaryTools(hub.downTools())) cards.push({ app: tool.app, error: 'The app did not answer' });
   return cards.sort((a, b) => a.app.localeCompare(b.app));
 }
 

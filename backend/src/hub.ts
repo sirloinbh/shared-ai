@@ -1,6 +1,7 @@
 // The tool hub (ADR-0017): reads each app's tool list from GET <app>/internal/tools over the private Docker network
 // `shared-ai` on start and every few minutes, and calls a tool with POST <app>/internal/tools/<name>. An app that does
-// not answer drops out of the list until it answers again. The contract is the managed file
+// not answer drops out of the list until it answers again; the hub remembers what it served, so a call to it says that
+// the app is down and not that the tool is unknown (#119). The contract is the managed file
 // backend/src/standard/tools.ts in each app (docs/ai-tools.md in project-standards).
 import { type AppTarget, openToAll } from './apps.js';
 import { logError, logLine } from './log.js';
@@ -89,6 +90,8 @@ export class ToolHub {
   private readonly options: Required<HubOptions>;
   private byApp = new Map<string, HubTool[]>();
   private byName = new Map<string, HubTool>();
+  /** The last list of every app that answered since the start, also of apps that are down now. */
+  private readonly lastKnown = new Map<string, HubTool[]>();
   private timer: NodeJS.Timeout | undefined;
   private readonly listeners = new Set<() => void>();
 
@@ -108,6 +111,16 @@ export class ToolHub {
 
   get(name: string): HubTool | undefined {
     return this.byName.get(name);
+  }
+
+  /** The tools that apps served before they stopped answering. They cannot be called now. */
+  downTools(): HubTool[] {
+    return [...this.lastKnown].filter(([app]) => !this.byApp.has(app)).flatMap(([, tools]) => tools);
+  }
+
+  /** The configured app a tool name belongs to, when that app did not answer the last refresh. */
+  downApp(name: string): string | undefined {
+    return this.options.apps.find((a) => !this.byApp.has(a.name) && name.startsWith(hubToolName(a.name, '')))?.name;
   }
 
   /** Called after a refresh changed the tool list (MCP `notifications/tools/list_changed`). */
@@ -133,7 +146,11 @@ export class ToolHub {
     const before = this.signature();
     const results = await Promise.all(this.options.apps.map(async (app) => [app.name, await this.listApp(app)] as const));
     const byApp = new Map<string, HubTool[]>();
-    for (const [name, tools] of results) if (tools) byApp.set(name, tools);
+    for (const [name, tools] of results) {
+      if (!tools) continue;
+      byApp.set(name, tools);
+      this.lastKnown.set(name, tools);
+    }
     this.byApp = byApp;
     this.byName = new Map([...byApp.values()].flat().map((t) => [t.name, t]));
     if (this.signature() === before) return;
@@ -164,7 +181,10 @@ export class ToolHub {
    */
   async call(name: string, input: unknown, context: CallContext): Promise<unknown> {
     const tool = this.byName.get(name);
-    if (!tool) throw new ToolCallError(404, `Unknown tool ${name}`);
+    if (!tool) {
+      const down = this.downApp(name);
+      throw down ? new ToolCallError(503, `${down} is not answering now. Try again in a few minutes.`) : new ToolCallError(404, `Unknown tool ${name}`);
+    }
     const app = this.options.apps.find((a) => a.name === tool.app);
     if (!app) throw new ToolCallError(404, `Unknown app ${tool.app}`);
     // Every call passes here, so this holds whatever list the caller was given (#107).
@@ -189,6 +209,8 @@ export class ToolHub {
     const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
     if (!response.ok) {
       const message = typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`;
+      // The app refused shared-ai, not the caller: passed on as it is, the status would say the caller's own token is wrong.
+      if (response.status === 401 || response.status === 403) throw new ToolCallError(502, `${app.name} refused the call from shared-ai: ${message}`);
       throw new ToolCallError(response.status, `${app.name}: ${message}`);
     }
     return body?.result ?? null;
