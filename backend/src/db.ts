@@ -2,6 +2,8 @@
 // recorded in schema_migrations. Never edit an applied migration; add a new one.
 import pg from 'pg';
 
+import { logError } from './log.js';
+
 /** The part of a pg Pool or client this service uses, so tests can pass a fake. */
 export type Db = { query: <R = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<{ rows: R[] }> };
 
@@ -12,11 +14,8 @@ export type Db = { query: <R = Record<string, unknown>>(text: string, values?: u
  * health check answer instead of hanging.
  */
 export function createPool(connectionString: string, options: { connectTimeoutMs?: number; log?: (line: string) => void } = {}): pg.Pool {
-  const log = options.log ?? ((line: string) => console.error(line));
   const pool = new pg.Pool({ connectionString, max: 5, connectionTimeoutMillis: options.connectTimeoutMs ?? 5_000 });
-  pool.on('error', (err: Error & { code?: string }) => {
-    log(JSON.stringify({ time: new Date().toISOString(), level: 'error', event: 'db_connection_lost', error: err.name, ...(err.code ? { code: err.code } : {}) }));
-  });
+  pool.on('error', (err) => logError('db_connection_lost', err, {}, options.log));
   return pool;
 }
 

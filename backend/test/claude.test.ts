@@ -255,7 +255,8 @@ test('a usage row that cannot be written is logged and the answer is still retur
   const caller = new ClaudeCaller({ client, db, monthlyTokenLimit: 1000, log: (line) => lines.push(line) });
   const answer = await caller.create(params);
   assert.equal(answer.stop_reason, 'end_turn');
-  assert.match(lines[0] ?? '', /usage row not written/);
+  const { time: _time, ...line } = JSON.parse(lines[0]!) as Record<string, unknown>;
+  assert.deepEqual(line, { level: 'error', event: 'usage_row_not_written', model: 'claude-opus-5-5', tokens: 120, error: 'Error' });
 });
 
 test('hub tools become Messages API tools without the $schema key', () => {

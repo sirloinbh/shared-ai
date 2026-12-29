@@ -181,3 +181,20 @@ test('a period review is stored only when Claude finished it (#109)', async () =
     }
   }
 });
+
+test('a job that fails or stores nothing writes an error line without the answer (#124)', async () => {
+  const s = await setup({ answers: [message([text('private half')], 'max_tokens')] });
+  const lines: string[] = [];
+  try {
+    const deps = { ...s.deps, log: (line: string) => lines.push(line) };
+    assert.equal(await runPeriodReview(deps, 'day', MORNING), 'unfinished');
+    assert.equal(await runPeriodReview(deps, 'day', MORNING), 'failed');
+    const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown>).map(({ time: _time, ...rest }) => rest);
+    assert.deepEqual(parsed, [
+      { level: 'error', event: 'job_not_stored', job: 'day review', stopReason: 'max_tokens', stepLimit: false, text: true },
+      { level: 'error', event: 'job_failed', job: 'day review', error: 'Error' },
+    ]);
+  } finally {
+    await s.close();
+  }
+});

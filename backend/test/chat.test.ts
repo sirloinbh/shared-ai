@@ -716,3 +716,35 @@ test('an answer that was cut off or refused is shown and marked on done, and the
     }
   }
 });
+
+test('a failed turn writes one line the daily report counts, without the prompt or the error text (#124)', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const s = await setup({ answers: [] });
+  try {
+    const res = await post(s, '/api/chat', { ...BODY, messages: [{ role: 'user', content: 'my secret diary' }] });
+    assert.equal(parse(await res.text()).at(-1)!.type, 'error');
+    const lines = logged.mock.calls.map((c) => String(c.arguments[0]));
+    // The filter of deploy/report.sh: grep -F '"level":"error"'.
+    assert.equal(lines.filter((l) => l.includes('"level":"error"')).length, 1);
+    const { time: _time, ...line } = JSON.parse(lines[0]!) as Record<string, unknown>;
+    assert.deepEqual(line, { level: 'error', event: 'chat_turn_failed', error: 'Error' });
+  } finally {
+    await s.close();
+  }
+});
+
+test('an error no route caught is a JSON 500 with one error line; a bad body keeps its status and is not logged (#124)', async (t) => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const s = await setup({ session: async () => Promise.reject(new TypeError('cookie abc')) });
+  try {
+    const bad = await fetch(`${s.base}/api/chat`, { method: 'POST', headers: HEADERS, body: '{' });
+    assert.deepEqual([bad.status, await bad.json()], [400, { error: 'Invalid request' }]);
+    assert.equal(logged.mock.callCount(), 0);
+    const res = await post(s, '/api/chat', BODY);
+    assert.deepEqual([res.status, await res.json()], [500, { error: 'Internal error' }]);
+    const { time: _time, ...line } = JSON.parse(String(logged.mock.calls[0]!.arguments[0])) as Record<string, unknown>;
+    assert.deepEqual(line, { level: 'error', event: 'request_error', method: 'POST', path: '/api/chat', error: 'TypeError' });
+  } finally {
+    await s.close();
+  }
+});

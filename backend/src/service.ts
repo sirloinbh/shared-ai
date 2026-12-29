@@ -23,6 +23,7 @@ import type { ChatStore } from './chat-store.js';
 import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
+import { logError } from './log.js';
 import { openAppsView, runToolLoop, type ToolSource, type TurnProgress } from './loop.js';
 import { openToAll } from './apps.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
@@ -176,7 +177,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       return reply(200, { result });
     } catch (err) {
       if (err instanceof ToolCallError) return reply(err.status >= 400 && err.status < 600 ? err.status : 502, { error: err.message });
-      console.error(`service: tool call failed (${err instanceof Error ? err.name : 'unknown'})`);
+      logError('service_tool_failed', err, { caller: caller.name, tool: name });
       return reply(500, { error: 'The tool call failed' });
     }
   });
@@ -213,8 +214,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       const review = (await deps.latestReview()) ?? null;
       note(caller.name, 'weekly-review', 200);
       return void res.json({ review });
-    } catch {
-      console.error('service: weekly review read failed');
+    } catch (err) {
+      logError('service_read_failed', err, { route: 'weekly-review' });
       note(caller.name, 'weekly-review', 500);
       return void res.status(500).json({ error: 'The weekly review could not be read' });
     }
@@ -230,8 +231,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       const review = (await read()) ?? null;
       note(caller.name, 'review', 200);
       return void res.json({ review });
-    } catch {
-      console.error('service: review read failed');
+    } catch (err) {
+      logError('service_read_failed', err, { route: 'review' });
       note(caller.name, 'review', 500);
       return void res.status(500).json({ error: 'The review could not be read' });
     }
@@ -247,8 +248,8 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       const insights = await deps.insightsSince(since, caller.apps);
       note(caller.name, 'insights', 200);
       return void res.json({ insights });
-    } catch {
-      console.error('service: insights read failed');
+    } catch (err) {
+      logError('service_read_failed', err, { route: 'insights' });
       note(caller.name, 'insights', 500);
       return void res.status(500).json({ error: 'The insights could not be read' });
     }
@@ -338,7 +339,7 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
       if (err instanceof BudgetExceededError) send({ type: 'limit', scope: err.scope, message: 'The monthly AI limit is reached. It resets at the start of next month.' });
       else {
-        console.error(`service chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);
+        logError('service_chat_turn_failed', err, { caller: caller.name });
         send({ type: 'error', message: 'The assistant could not answer. Try again.' });
       }
     } finally {

@@ -19,6 +19,7 @@ import { BudgetExceededError, type ClaudeCaller } from './claude.js';
 import type { ChatStore } from './chat-store.js';
 import type { Db } from './db.js';
 import type { ToolHub } from './hub.js';
+import { logError } from './log.js';
 import { openAppsView, runToolLoop, type TurnChange, type TurnProgress } from './loop.js';
 import type { SessionCheck, SessionUser } from './session.js';
 import type { SecurityEventSink } from './security-events.js';
@@ -332,7 +333,7 @@ export function createChatRouter(deps: ChatDeps): Router {
         deps.events?.hit('ai.limit_reached', err.scope);
         send({ type: 'limit', scope: err.scope, message: failed(own ? 'You have used your monthly AI limit. It resets at the start of next month.' : 'The monthly AI limit is reached. It resets at the start of next month.') });
       } else {
-        console.error(`chat: turn failed (${err instanceof Error ? err.name : 'unknown'})`);
+        logError('chat_turn_failed', err);
         send({ type: 'error', message: failed(progress?.change ? 'The assistant could not finish.' : 'The assistant could not answer. Try again.') });
       }
     } finally {
