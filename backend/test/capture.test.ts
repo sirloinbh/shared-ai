@@ -178,7 +178,11 @@ test('the request needs the owner, the header, a body, a key and budget', async 
   }
   const over = await setup({ used: 5000 });
   try {
-    assert.equal((await over.post('/api/chat/capture', { text: 'x' })).status, 429);
+    const limited = await over.post('/api/chat/capture', { text: 'x' });
+    assert.equal(limited.status, 429);
+    const body = (await limited.json()) as { error: string; resetsAt: string };
+    assert.match(body.error, /It resets on \w+ 1, \d{4}\.$/);
+    assert.match(body.resetsAt, /-01T00:00:00\.000Z$/);
   } finally {
     await over.close();
   }

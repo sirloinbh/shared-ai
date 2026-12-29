@@ -321,7 +321,9 @@ test('a reached monthly limit is sent as a limit event and no Claude request is 
       events.map((e) => e.type),
       ['start', 'limit'],
     );
-    assert.match(String(events.find((e) => e.type === 'limit')!.message), /monthly/i);
+    const limit = events.find((e) => e.type === 'limit')!;
+    assert.match(String(limit.message), /^The monthly AI limit is reached\. It resets on \w+ 1, \d{4}\.$/);
+    assert.match(String(limit.resetsAt), /-01T00:00:00\.000Z$/);
     assert.equal(s.requests.length, 0);
   } finally {
     await s.close();

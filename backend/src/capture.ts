@@ -14,7 +14,7 @@ import { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 
 import { sendRefusal, summaryOf, textOf, todayInSeoul } from './chat.js';
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { BudgetExceededError, type ClaudeCaller, limitMessage } from './claude.js';
 import type { SecurityEventSink } from './security-events.js';
 import { type HubTool, ToolCallError, type ToolHub } from './hub.js';
 import { logError } from './log.js';
@@ -111,7 +111,7 @@ export function createCaptureRouter(deps: CaptureDeps): Router {
       res.json({ captureId, proposals: [...proposals.values()].map((p) => p.proposal), note: textOf(message) });
     } catch (err) {
       if (err instanceof BudgetExceededError) deps.events?.hit('ai.limit_reached', err.scope);
-      if (err instanceof BudgetExceededError) return void res.status(429).json({ error: 'The monthly AI limit is reached. It resets at the start of next month.' });
+      if (err instanceof BudgetExceededError) return void res.status(429).json({ error: limitMessage(err), resetsAt: err.resetsAt.toISOString() });
       logError('capture_failed', err);
       res.status(502).json({ error: 'The assistant could not answer. Try again.' });
     }
