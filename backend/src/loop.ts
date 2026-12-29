@@ -73,7 +73,7 @@ export type ToolLoopOptions = {
   hooks?: ToolLoopHooks;
   /** The app whose tools are listed first (the app the owner is in). */
   firstApp?: string;
-  /** Claude requests at most per turn (default 10). */
+  /** Claude requests at most per turn (default 10). The last one cannot use tools, so the turn ends with an answer (#109). */
   maxRequests?: number;
 };
 
@@ -84,7 +84,12 @@ export type ToolLoopResult = {
   messages: Anthropic.MessageParam[];
   /** Why the last answer stopped. Anything but `end_turn` may be an unfinished answer. */
   stopReason: Anthropic.Message['stop_reason'];
+  /** The turn used its last allowed request, which had to answer without tools. */
+  stepLimit: boolean;
 };
+
+/** Sent with the tool results before the last allowed request. */
+const LAST_STEP = 'No more tool calls are possible in this turn. Write the final answer now from what you have read, and say what is missing.';
 
 /** Error results for tool calls that do not run: a conversation with an open tool_use cannot continue. */
 const notRun = (uses: readonly Anthropic.ToolUseBlock[], reason: string): Anthropic.MessageParam => ({
@@ -114,7 +119,9 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
     if (change !== 'made') change = next;
   };
   for (let i = 0; ; i++) {
-    const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools } : {}) }, context);
+    const stepLimit = i + 1 >= maxRequests;
+    // The tools stay in the request (the history names them); `none` only stops new calls.
+    const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools, ...(stepLimit ? { tool_choice: { type: 'none' as const } } : {}) } : {}) }, context);
     // The whole content goes back, thinking blocks included, so the next request continues the same turn.
     messages.push({ role: 'assistant', content: historyContent(message.content) });
     options.hooks?.onMessage?.(message);
@@ -122,17 +129,19 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
     if (message.stop_reason !== 'tool_use' || uses.length === 0) {
       // A call in an answer that was cut off or refused may be incomplete, so it never runs (#108).
       if (uses.length > 0) messages.push(notRun(uses, 'Not run: the answer stopped before this call was complete.'));
-      return { message, messages, stopReason: message.stop_reason };
+      return { message, messages, stopReason: message.stop_reason, stepLimit };
     }
-    if (i + 1 >= maxRequests) {
+    if (stepLimit) {
       messages.push(notRun(uses, 'Stopped: too many steps in one turn.'));
-      return { message, messages, stopReason: message.stop_reason };
+      return { message, messages, stopReason: message.stop_reason, stepLimit };
     }
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const use of uses) results.push(await runTool(hub, use, { client: context.client, ...(context.userId ? { owner: context.userId } : {}) }, approve, onChange, options.hooks));
     // All results in one user message, so parallel calls stay parallel.
-    messages.push({ role: 'user', content: results });
-    options.hooks?.onProgress?.({ messages: [...messages], change });
+    // Reported without LAST_STEP: after a failure the user's next message joins this one, and that turn may use tools.
+    options.hooks?.onProgress?.({ messages: [...messages, { role: 'user', content: results }], change });
+    const lastStep = i + 2 >= maxRequests;
+    messages.push({ role: 'user', content: lastStep ? [...results, { type: 'text', text: LAST_STEP }] : results });
   }
 }
 

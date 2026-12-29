@@ -181,3 +181,29 @@ test('POST /api/chat/weekly-review answers the latest review to the owner only',
     await s.close();
   }
 });
+
+test('a weekly review is stored only when Claude finished it (#109)', async () => {
+  const call = (id: string) => toolUse(id, 'workout_memo__list_workouts', { from: '2026-12-21', to: '2026-12-27' });
+  for (const answer of [message([text('Half a sen')], 'max_tokens'), message([text('I will not')], 'refusal'), message([], 'refusal')]) {
+    const s = await setup({ answers: [answer] });
+    try {
+      assert.equal(await runWeeklyReview(s.deps, SUNDAY_EVENING), 'unfinished');
+      assert.equal(s.store.reviews.size, 0);
+    } finally {
+      await s.close();
+    }
+  }
+  // 12 requests on pace: 11 with tools, then the answer. Text beside a tool call is never the answer.
+  const steps = Array.from({ length: 11 }, (_, i) => message([text('Let me look.'), call(`t${i}`)], 'tool_use'));
+  for (const [last, result, rows] of [[message([text('Written from the data.')]), 'created', 1], [message([text('One more.'), call('t11')], 'tool_use'), 'unfinished', 0]] as const) {
+    const s = await setup({ answers: [...steps, last] });
+    try {
+      assert.equal(await runWeeklyReview(s.deps, SUNDAY_EVENING), result);
+      assert.equal(s.store.reviews.size, rows);
+      assert.equal(s.requests.length, 12);
+      assert.deepEqual(s.requests.at(-1)!.tool_choice, { type: 'none' });
+    } finally {
+      await s.close();
+    }
+  }
+});

@@ -4,15 +4,13 @@
 // second run. A job whose app serves no read tool is skipped. The pace of the credit cycle (pace.ts, ADR-0036) picks the
 // model and the length; with the usable credit spent, the jobs pause. home reads new insights through
 // POST /api/service/insights, stores them and sends them (project-standards #1719).
-import type Anthropic from '@anthropic-ai/sdk';
-
-import { textOf } from './chat.js';
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import type { ClaudeCaller } from './claude.js';
 import type { Db } from './db.js';
 import type { HubTool, ToolHub } from './hub.js';
-import { runToolLoop, type ToolSource } from './loop.js';
-import { type CreditCycle, currentPlan, type Period } from './pace.js';
+import type { ToolSource } from './loop.js';
+import type { CreditCycle, Period } from './pace.js';
 import { type Range, reviewRange } from './period-review.js';
+import { attemptsUsed, MAX_ATTEMPTS, runAndStore, type RunResult } from './scheduled-run.js';
 import { readOnlyView, reviewWeek } from './weekly-review.js';
 
 export type InsightJob = { id: string; app: string; period: Period; title: string; ask: string };
@@ -68,44 +66,31 @@ export type Insight = { job: string; app: string; period: Period; start: string;
 
 export type InsightDeps = { db: Db; caller: ClaudeCaller | undefined; hub: ToolHub; model: string; credit?: CreditCycle | undefined; log?: (line: string) => void };
 
-export type InsightResult = 'created' | 'exists' | 'too-early' | 'no-claude' | 'no-tools' | 'empty' | 'paused' | 'budget' | 'failed';
+export type InsightResult = RunResult | 'too-early';
 
 /** Writes one job's insight for the period that is due, once. Never throws. */
 export async function runInsight(deps: InsightDeps, job: InsightJob, now = new Date()): Promise<InsightResult> {
-  const log = deps.log ?? console.error;
   const range = insightRange(job.period, now);
   if (!range) return 'too-early';
-  if (!deps.caller) return 'no-claude';
-  try {
-    const { rows } = await deps.db.query('select 1 from insights where job = $1 and period_start = $2', [job.id, range.start]);
-    if (rows.length > 0) return 'exists';
-    const hub = appView(deps.hub, job.app);
-    if (hub.list().length === 0) return 'no-tools';
-    const plan = await currentPlan(deps.db, deps.credit, deps.model, job.period, now);
-    if (!plan) return 'paused';
-    // An insight is about half a review.
-    const words = Math.round(plan.words / 2);
-    const { message } = await runToolLoop({
-      caller: deps.caller,
-      hub,
-      request: { model: plan.model, max_tokens: Math.max(1024, words * 4), system: insightPrompt(job, range, words), messages: [{ role: 'user', content: `Write the insight "${job.title}".` }] },
+  return runAndStore(
+    deps,
+    {
+      label: `insight ${job.id}`,
+      period: job.period,
+      hub: appView(deps.hub, job.app),
+      exists: async () => (await deps.db.query('select 1 from insights where job = $1 and period_start = $2', [job.id, range.start])).rows.length > 0,
+      // An insight is about half a review.
+      request: (plan) => ({ system: insightPrompt(job, range, Math.round(plan.words / 2)), prompt: `Write the insight "${job.title}".` }),
       context: { app: job.app, page: `insight:${job.id}`, client: 'insights' },
-      approve: () => Promise.resolve(false),
-      maxRequests: plan.maxRequests,
-    });
-    const body = textOf(message as Anthropic.Message).trim();
-    if (!body) return 'empty';
-    await deps.db.query(
-      `insert into insights (job, period_start, period_end, app, period, title, body, model) values ($1, $2, $3, $4, $5, $6, $7, $8)
+      store: async (body, model) =>
+        void (await deps.db.query(
+          `insert into insights (job, period_start, period_end, app, period, title, body, model) values ($1, $2, $3, $4, $5, $6, $7, $8)
          on conflict (job, period_start) do nothing`,
-      [job.id, range.start, range.end, job.app, job.period, job.title, body, plan.model],
-    );
-    return 'created';
-  } catch (err) {
-    if (err instanceof BudgetExceededError) return 'budget';
-    log(`insight ${job.id} failed (${err instanceof Error ? err.name : 'unknown'})`);
-    return 'failed';
-  }
+          [job.id, range.start, range.end, job.app, job.period, job.title, body, model],
+        )),
+    },
+    now,
+  );
 }
 
 const MAX_INSIGHTS = 100;
@@ -119,8 +104,6 @@ export async function insightsSince(db: Db, since: Date, apps: readonly string[]
   );
   return rows.map((r) => ({ job: r.job, app: r.app, period: r.period, start: r.period_start, end: r.period_end, title: r.title, body: r.body, model: r.model, createdAt: new Date(r.created_at).toISOString() }));
 }
-
-const MAX_ATTEMPTS = 3;
 
 /** Checks every `intervalMs` (default 10 minutes) and runs each due job once, one after another; a failing job at most 3 times. */
 export function startInsightScheduler(deps: InsightDeps, options: { intervalMs?: number; now?: () => Date; jobs?: readonly InsightJob[] } = {}) {
@@ -136,9 +119,8 @@ export function startInsightScheduler(deps: InsightDeps, options: { intervalMs?:
         const key = range && `${job.id}:${range.start}`;
         if (!key || (attempts.get(key) ?? 0) >= MAX_ATTEMPTS) continue;
         const result = await runInsight(deps, job, now);
-        if (result === 'failed' || result === 'empty') attempts.set(key, (attempts.get(key) ?? 0) + 1);
-        else if (result === 'created' || result === 'exists') attempts.set(key, MAX_ATTEMPTS);
-        else if (result === 'paused' || result === 'budget') break; // The rest would pause too; try again next tick.
+        attempts.set(key, (attempts.get(key) ?? 0) + attemptsUsed(result));
+        if (result === 'paused' || result === 'budget') break; // The rest would pause too; try again next tick.
       }
     } finally {
       running = false;

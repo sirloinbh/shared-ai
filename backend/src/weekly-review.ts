@@ -2,22 +2,21 @@
 // tools and writes a short review of the past week, stored with the dates it covers. One review per week: a restart or a
 // second container finds the stored row and does nothing. Every Claude request goes through ClaudeCaller, so the budget
 // is checked and an ai_usage row is written. The home screen reads the latest review (POST /api/chat/weekly-review).
-import type Anthropic from '@anthropic-ai/sdk';
 import { type Request, Router } from 'express';
 
-import { sendRefusal, textOf } from './chat.js';
-import { BudgetExceededError, type ClaudeCaller } from './claude.js';
+import { sendRefusal } from './chat.js';
+import type { ClaudeCaller } from './claude.js';
 import type { Db } from './db.js';
 import type { SessionCheck } from './session.js';
 import type { HubTool, ToolHub } from './hub.js';
-import { runToolLoop, type ToolSource } from './loop.js';
-import { type CreditCycle, currentPlan } from './pace.js';
+import type { ToolSource } from './loop.js';
+import type { CreditCycle } from './pace.js';
+import { attemptsUsed, MAX_ATTEMPTS, runAndStore, type RunResult } from './scheduled-run.js';
 
 export type WeeklyReview = { weekStart: string; weekEnd: string; body: string; createdAt: string };
 
 const DAY_MS = 86_400_000;
 const REVIEW_HOUR = 20;
-const MAX_ATTEMPTS_PER_WEEK = 3;
 
 const seoulParts = (now: Date) => {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(now);
@@ -72,39 +71,26 @@ export type ReviewDeps = {
   log?: (line: string) => void;
 };
 
-export type ReviewResult = 'created' | 'exists' | 'too-early' | 'no-claude' | 'no-tools' | 'empty' | 'paused' | 'budget' | 'failed';
+export type ReviewResult = RunResult | 'too-early';
 
 /** Creates this week's review when its time has come and none is stored. Never throws. */
 export async function runWeeklyReview(deps: ReviewDeps, now = new Date()): Promise<ReviewResult> {
-  const log = deps.log ?? console.error;
   const week = reviewWeek(now);
   if (!week) return 'too-early';
-  if (!deps.caller) return 'no-claude';
-  try {
-    const { rows } = await deps.db.query('select 1 from weekly_reviews where week_start = $1', [week.weekStart]);
-    if (rows.length > 0) return 'exists';
-    const hub = readOnlyView(deps.hub);
-    if (hub.list().length === 0) return 'no-tools';
-    const plan = await currentPlan(deps.db, deps.credit, deps.model, 'week', now);
-    if (!plan) return 'paused';
-    const { message } = await runToolLoop({
-      caller: deps.caller,
-      hub,
-      request: { model: plan.model, max_tokens: Math.max(2048, plan.words * 4), system: reviewPrompt(week, plan.words), messages: [{ role: 'user', content: `Write the review for ${week.weekStart} to ${week.weekEnd}.` }] },
+  return runAndStore(
+    deps,
+    {
+      label: 'weekly review',
+      period: 'week',
+      hub: readOnlyView(deps.hub),
+      exists: async () => (await deps.db.query('select 1 from weekly_reviews where week_start = $1', [week.weekStart])).rows.length > 0,
+      request: (plan) => ({ system: reviewPrompt(week, plan.words), prompt: `Write the review for ${week.weekStart} to ${week.weekEnd}.` }),
       context: { app: null, page: 'weekly-review', client: 'weekly-review' },
-      approve: () => Promise.resolve(false),
-      maxRequests: plan.maxRequests,
-    });
-    const body = textOf(message as Anthropic.Message).trim();
-    if (!body) return 'empty';
-    // Two containers that race both reach here; the primary key keeps one row.
-    await deps.db.query('insert into weekly_reviews (week_start, week_end, body) values ($1, $2, $3) on conflict (week_start) do nothing', [week.weekStart, week.weekEnd, body]);
-    return 'created';
-  } catch (err) {
-    if (err instanceof BudgetExceededError) return 'budget';
-    log(`weekly review failed (${err instanceof Error ? err.name : 'unknown'})`);
-    return 'failed';
-  }
+      // Two containers that race both reach here; the primary key keeps one row.
+      store: async (body) => void (await deps.db.query('insert into weekly_reviews (week_start, week_end, body) values ($1, $2, $3) on conflict (week_start) do nothing', [week.weekStart, week.weekEnd, body])),
+    },
+    now,
+  );
 }
 
 /**
@@ -120,10 +106,9 @@ export function startWeeklyReviewScheduler(deps: ReviewDeps, options: { interval
     try {
       const now = (options.now ?? (() => new Date()))();
       const week = reviewWeek(now);
-      if (!week || (attempts.get(week.weekStart) ?? 0) >= MAX_ATTEMPTS_PER_WEEK) return;
+      if (!week || (attempts.get(week.weekStart) ?? 0) >= MAX_ATTEMPTS) return;
       const result = await runWeeklyReview(deps, now);
-      if (result === 'failed' || result === 'empty') attempts.set(week.weekStart, (attempts.get(week.weekStart) ?? 0) + 1);
-      else if (result === 'created' || result === 'exists' || result === 'budget') attempts.set(week.weekStart, MAX_ATTEMPTS_PER_WEEK);
+      attempts.set(week.weekStart, (attempts.get(week.weekStart) ?? 0) + (result === 'budget' ? MAX_ATTEMPTS : attemptsUsed(result)));
     } finally {
       running = false;
     }

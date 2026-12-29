@@ -94,9 +94,9 @@ test('the daily review is due from 07:00 Seoul for yesterday, the monthly one fr
 });
 
 test('the plan follows the level: Sonnet when ahead, the configured model on pace, Fable when behind, nothing when spent', () => {
-  assert.deepEqual(planFor('low', 'day', 'claude-opus-5-5'), { model: 'claude-sonnet-5-5', words: 120, maxRequests: 8 });
-  assert.deepEqual(planFor('normal', 'week', 'claude-opus-5-5'), { model: 'claude-opus-5-5', words: 300, maxRequests: 12 });
-  assert.deepEqual(planFor('high', 'month', 'claude-opus-5-5'), { model: 'claude-fable-5-2', words: 800, maxRequests: 20 });
+  assert.deepEqual(planFor('low', 'day', 'claude-opus-5-5'), { model: 'claude-sonnet-5-5', effort: 'medium', words: 120, maxRequests: 8 });
+  assert.deepEqual(planFor('normal', 'week', 'claude-opus-5-5'), { model: 'claude-opus-5-5', effort: 'medium', words: 300, maxRequests: 12 });
+  assert.deepEqual(planFor('high', 'month', 'claude-opus-5-5'), { model: 'claude-fable-5-2', effort: 'high', words: 800, maxRequests: 20 });
   assert.equal(planFor('stop', 'day', 'claude-opus-5-5'), undefined);
 });
 
@@ -123,6 +123,7 @@ test('behind the pace the review uses Fable and a longer limit; with the usable 
     assert.equal(await runPeriodReview(behind.deps, 'day', new Date('2027-01-09T23:00:00Z')), 'created');
     assert.equal(behind.requests[0]!.model, 'claude-fable-5-2');
     assert.match(String(behind.requests[0]!.system), /at most 350 words/);
+    assert.deepEqual([behind.requests[0]!.max_tokens, behind.requests[0]!.output_config], [16_000, { effort: 'high' }]);
   } finally {
     await behind.close();
   }
@@ -153,4 +154,30 @@ test('the migration keys period_reviews by period and start date', () => {
   const sql = MIGRATIONS.find((m) => m.id === '005_period_reviews')?.sql ?? '';
   assert.match(sql, /primary key \(period, period_start\)/);
   assert.match(sql, /check \(period in \('day', 'month'\)\)/);
+});
+
+test('a period review is stored only when Claude finished it (#109)', async () => {
+  const call = (id: string) => toolUse(id, 'workout_memo__list_workouts', { from: '2026-12-21', to: '2026-12-27' });
+  for (const answer of [message([text('Half a sen')], 'max_tokens'), message([text('I will not')], 'refusal'), message([], 'refusal')]) {
+    const s = await setup({ answers: [answer] });
+    try {
+      assert.equal(await runPeriodReview(s.deps, 'day', MORNING), 'unfinished');
+      assert.equal(s.store.reviews.size, 0);
+    } finally {
+      await s.close();
+    }
+  }
+  // 12 requests on pace: 11 with tools, then the answer. Text beside a tool call is never the answer.
+  const steps = Array.from({ length: 11 }, (_, i) => message([text('Let me look.'), call(`t${i}`)], 'tool_use'));
+  for (const [last, result, rows] of [[message([text('Written from the data.')]), 'created', 1], [message([text('One more.'), call('t11')], 'tool_use'), 'unfinished', 0]] as const) {
+    const s = await setup({ answers: [...steps, last] });
+    try {
+      assert.equal(await runPeriodReview(s.deps, 'day', MORNING), result);
+      assert.equal(s.store.reviews.size, rows);
+      assert.equal(s.requests.length, 12);
+      assert.deepEqual(s.requests.at(-1)!.tool_choice, { type: 'none' });
+    } finally {
+      await s.close();
+    }
+  }
 });

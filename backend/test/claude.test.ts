@@ -209,7 +209,7 @@ test('a tool that is not read-only runs only when the owner approves', async () 
   }
 });
 
-test('at the step limit every open tool_use gets an error result, so the conversation can continue', async () => {
+test('the last allowed request cannot use tools, and a call it still makes gets an error result', async () => {
   const pair = generateKeyPairSync('ed25519');
   const signer = createSigner(pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
   const app = await startFakeApp('workout-memo', createPublicKey(signer.publicKeyPem()));
@@ -224,8 +224,14 @@ test('at the step limit every open tool_use gets an error result, so the convers
       });
     const { client, requests } = fakeClient([useTool('t1'), useTool('t2'), message({})]);
     const caller = new ClaudeCaller({ client, db, monthlyTokenLimit: 100_000 });
-    const { messages } = await runToolLoop({ caller, hub, request: params, context: { client: 'ai-shell' }, approve: async () => true, maxRequests: 2 });
+    let kept: Anthropic.MessageParam[] = [];
+    const { messages } = await runToolLoop({ caller, hub, request: params, context: { client: 'ai-shell' }, approve: async () => true, maxRequests: 2, hooks: { onProgress: (p) => (kept = p.messages) } });
+    assert.deepEqual((kept.at(-1)!.content as Anthropic.ContentBlockParam[]).map((b) => b.type), ['tool_result'], 'the history to keep has no last-step line');
     assert.equal(requests.length, 2);
+    assert.deepEqual(requests.map((r) => r.tool_choice), [undefined, { type: 'none' }]);
+    assert.equal(requests[1]!.tools?.length, 2, 'the tools the history names stay in the request');
+    const lastStep = requests[1]!.messages.at(-1)!.content as Anthropic.ContentBlockParam[];
+    assert.deepEqual(lastStep.map((b) => b.type), ['tool_result', 'text'], 'Claude is told to answer now');
     assert.equal(app.state.calls.length, 1, 'the tool asked for at the limit does not run');
     const last = messages.at(-1)!;
     assert.equal(last.role, 'user');
