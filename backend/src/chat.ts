@@ -254,7 +254,6 @@ export function createChatRouter(deps: ChatDeps): Router {
       history = loaded;
     } else {
       conversationId = newId();
-      await deps.store.create(conversationId, user.id);
     }
     if (history.length >= MAX_HISTORY_MESSAGES) return void res.status(409).json({ error: 'This conversation is too long: start a new one' });
     if (busy.has(conversationId)) return void res.status(409).json({ error: 'This conversation is still answering' });
@@ -265,6 +264,21 @@ export function createChatRouter(deps: ChatDeps): Router {
     }
     running.set(user.id, (running.get(user.id) ?? 0) + 1);
     busy.add(conversationId);
+    const release = () => {
+      busy.delete(conversationId);
+      const left = (running.get(user.id) ?? 1) - 1;
+      if (left > 0) running.set(user.id, left);
+      else running.delete(user.id);
+    };
+    // Only an accepted turn makes a row (#106), and before the stream starts: the shell sends this ID again even after an error.
+    if (!body.data.conversationId) {
+      try {
+        await deps.store.create(conversationId, user.id);
+      } catch (err) {
+        release();
+        throw err;
+      }
+    }
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
     let closed = false;
@@ -342,10 +356,7 @@ export function createChatRouter(deps: ChatDeps): Router {
       }
     } finally {
       clearInterval(keepAlive);
-      busy.delete(conversationId);
-      const left = (running.get(user.id) ?? 1) - 1;
-      if (left > 0) running.set(user.id, left);
-      else running.delete(user.id);
+      release();
       res.end();
     }
   });

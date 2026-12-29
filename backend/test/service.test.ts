@@ -24,10 +24,11 @@ const TOKEN = 'test-token-for-dev-career-portfolio-0123456789';
 const OTHER = 'another-callers-token-abcdefghijklmnop';
 const BODY = { messages: [{ role: 'user', content: 'hi' }], context: { app: 'workout-memo', page: '/' } };
 
-function memoryDb(): Db {
+function memoryDb() {
   const conversations = new Map<string, { owner: string; messages: unknown }>();
   const usage: unknown[][] = [];
   return {
+    conversations,
     query: async <R>(text: string, values: unknown[] = []) => {
       if (/insert into chat_conversations/.test(text)) {
         conversations.set(values[0] as string, { owner: values[1] as string, messages: JSON.parse(values[2] as string) });
@@ -481,7 +482,8 @@ test('once open to users, a call is signed for the user it names, in chat too', 
     await (await s.post('/api/service/chat', { ...BODY, actingUser: 'user-2' })).text();
     assert.deepEqual(s.app.state.calls.map((c) => c.caller.owner), ['user-2', 'user-2']);
     // The conversation is that user's: the owner's calls cannot continue it.
-    const conversationId = '11111111-1111-4111-8111-111111111111';
+    const conversationId = '22222222-2222-4222-8222-222222222222';
+    await new ChatStore(s.db).create(conversationId, 'user-2');
     assert.equal((await s.post('/api/service/chat', { ...BODY, conversationId, actingUser: OWNER })).status, 404);
   } finally {
     await s.close();
@@ -559,10 +561,31 @@ test('one caller may run only so many chat turns at once', async () => {
 test('a chat turn that fails after a tool round keeps the completed steps (#110)', async () => {
   const s = await setup({ answers: [message([toolUse('t1', 'workout_memo__list_workouts', {})], 'tool_use')] });
   try {
-    assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"error"/);
-    const saved = (await new ChatStore(s.db).load('11111111-1111-4111-8111-111111111111', OWNER)) ?? [];
+    const conversationId = '22222222-2222-4222-8222-222222222222';
+    const store = new ChatStore(s.db);
+    await store.create(conversationId, OWNER);
+    assert.match(await (await s.post('/api/service/chat', { ...BODY, conversationId })).text(), /"type":"error"/);
+    const saved = (await store.load(conversationId, OWNER)) ?? [];
     assert.deepEqual(saved.map((m) => m.role), ['user', 'assistant', 'user']);
     assert.equal((saved[2]!.content as Anthropic.ToolResultBlockParam[])[0]?.tool_use_id, 't1');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a service chat without a conversation ID stores nothing, also when it fails; a stored one goes on (#106)', async () => {
+  const step = () => message([toolUse('t1', 'workout_memo__list_workouts', {})], 'tool_use');
+  const s = await setup({ answers: [step(), message([text('Done.')]), message([text('Again.')]), step()] });
+  try {
+    assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"done"/);
+    assert.equal(s.db.conversations.size, 0);
+    const conversationId = '22222222-2222-4222-8222-222222222222';
+    await new ChatStore(s.db).create(conversationId, OWNER);
+    assert.match(await (await s.post('/api/service/chat', { ...BODY, conversationId })).text(), /"type":"done"/);
+    assert.equal((s.db.conversations.get(conversationId)?.messages as unknown[]).length, 2);
+    // The last scripted answer asks for a tool, and the request after it fails.
+    assert.match(await (await s.post('/api/service/chat', BODY)).text(), /"type":"error"/);
+    assert.deepEqual([...s.db.conversations.keys()], [conversationId]);
   } finally {
     await s.close();
   }
