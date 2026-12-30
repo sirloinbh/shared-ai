@@ -1,6 +1,6 @@
 // The jobs with a fixed plan, their own cap and a switch (project-standards ADR-0038), and the two that read GitHub (#166, #167).
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
 import test from 'node:test';
 
 import type Anthropic from '@anthropic-ai/sdk';
@@ -12,6 +12,7 @@ import { GitHubReader } from '../src/github.js';
 import { ToolHub } from '../src/hub.js';
 import { INSIGHT_JOBS, jobRange, jobsOn, runInsight } from '../src/insights.js';
 import { createSigner } from '../src/signing.js';
+import { startFakeApp } from './fake-app.js';
 import { fakeGitHub, pullItem } from './fake-github.js';
 
 const INTERVIEW = INSIGHT_JOBS.find((j) => j.id === 'home-interview-daily')!;
@@ -25,6 +26,7 @@ function setup(options: { spent?: Record<string, number>; items?: ReturnType<typ
   const { spent = {}, items = [pullItem('home', 1, 'feat: add a screen')] } = options;
   const stored: unknown[][] = [];
   const usagePages: unknown[] = [];
+  const digests = new Map<unknown, unknown>();
   const db: Db = {
     query: async <R>(sql: string, values: unknown[] = []) => {
       if (/from ai_usage where created_at/.test(sql)) {
@@ -33,6 +35,8 @@ function setup(options: { spent?: Record<string, number>; items?: ReturnType<typ
         return { rows: [{ model: 'claude-opus-5-6', long_prompt: false, input: String(usd * OPUS_DOLLAR), output: '0', cache_read: '0', cache_write: '0', web_searches: '0' }] as R[] };
       }
       if (/insert into ai_usage/.test(sql)) return usagePages.push(values[2]), { rows: [] as R[] };
+      if (/select 1 from insight_inputs/.test(sql)) return { rows: (digests.get(values[0]) === values[1] ? [{}] : []) as R[] };
+      if (/insert into insight_inputs/.test(sql)) return digests.set(values[0], values[1]), { rows: [] as R[] };
       if (/select 1 from insights/.test(sql)) return { rows: stored.filter((r) => r[0] === values[0] && r[1] === values[1]) as R[] };
       if (/insert into insights/.test(sql)) return stored.push(values), { rows: [] as R[] };
       throw new Error(`unexpected query: ${sql}`);
@@ -124,5 +128,50 @@ test('AI_JOBS_OFF turns single jobs off and reports an unknown id', () => {
 
 test('every job with a fixed plan has a cap', () => {
   const fixed = INSIGHT_JOBS.filter((j) => j.fixed);
-  assert.deepEqual(fixed.map((j) => [j.id, j.fixed!.capUsd]), [['home-interview-daily', 13], ['dev-career-portfolio-case-study-weekly', 17]]);
+  assert.deepEqual(fixed.map((j) => [j.id, j.fixed!.capUsd]), [['study-log-coding-daily', 5], ['home-interview-daily', 13], ['dev-career-portfolio-case-study-weekly', 17]]);
+});
+
+const CODING = INSIGHT_JOBS.find((j) => j.id === 'study-log-coding-daily')!;
+const CODING_TOOL = { name: 'problem_of_the_day', description: 'The problem of the day.', inputSchema: { type: 'object', properties: { date: { type: 'string' } } }, scope: 'study-log:read', annotations: { readOnlyHint: true, destructiveHint: false } };
+const OTHER_TOOL = { ...CODING_TOOL, name: 'list_study_logs' };
+
+/** The setup above with a study-log that serves these tools. */
+async function withStudyLog(tools: unknown[], answers: number, run: (s: ReturnType<typeof setup>, app: Awaited<ReturnType<typeof startFakeApp>>) => Promise<void>) {
+  const signer = createSigner(generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString());
+  const app = await startFakeApp('study-log', createPublicKey(signer.publicKeyPem()), tools);
+  const s = setup({ answers: Array.from({ length: answers }, () => [{ type: 'text', text: 'Hint 1.', citations: null } as Anthropic.ContentBlock]) });
+  s.deps.hub = new ToolHub({ apps: [{ name: 'study-log', url: app.url }], signer, owner: 'user-1', log: () => {} });
+  await s.deps.hub.refresh();
+  try {
+    await run(s, app);
+  } finally {
+    await app.close();
+  }
+}
+
+test('the coding coach gets the problem of today in its prompt and asks Claude once, without other tools (#168)', async () => {
+  await withStudyLog([OTHER_TOOL, CODING_TOOL], 2, async (s, app) => {
+    app.state.result = { problem: { title: 'Two Sum' }, latestAttempt: null };
+    assert.equal(await runInsight(s.deps, CODING, TUESDAY), 'created');
+    assert.deepEqual(app.state.calls.map((c) => [c.tool, c.input]), [['problem_of_the_day', { date: '2026-12-29' }]]);
+    assert.equal(s.requests.length, 1);
+    const [request] = s.requests;
+    assert.equal(request!.model, 'claude-opus-5-6');
+    assert.deepEqual(request!.tools?.map((t) => 'name' in t && t.name), ['study_log__problem_of_the_day']);
+    assert.deepEqual(request!.tool_choice, { type: 'none' });
+    assert.match(JSON.stringify(request!.messages), /Two Sum/);
+    assert.match(JSON.stringify(request!.system), /dated 2026-12-28 or later/);
+    // The next day with the same answer costs nothing; another problem does.
+    assert.equal(await runInsight(s.deps, CODING, at('2026-12-30')), 'nothing-new');
+    app.state.result = { problem: { title: 'Three Sum' }, latestAttempt: null };
+    assert.equal(await runInsight(s.deps, CODING, at('2026-12-30')), 'created');
+    assert.equal(s.requests.length, 2);
+  });
+});
+
+test('the coding coach does not run while study-log has no such tool (#168)', async () => {
+  await withStudyLog([OTHER_TOOL], 1, async (s) => {
+    assert.equal(await runInsight(s.deps, CODING, TUESDAY), 'no-tools');
+    assert.equal(s.requests.length, 0);
+  });
 });
