@@ -117,7 +117,7 @@ test('no merged pull request, the own cap and the spent target each stop the job
 test('AI_JOBS_OFF turns single jobs off and reports an unknown id', () => {
   const env = { DATABASE_URL: 'x', AI_TOOLS_SIGNING_KEY: 'x', AI_MONTHLY_TOKEN_LIMIT: '1' };
   assert.deepEqual(loadConfig(env).jobsOff, []);
-  const off = loadConfig({ ...env, AI_JOBS_OFF: ' home-interview-daily, typo ,' }).jobsOff;
+  const off = loadConfig({ ...env, AI_JOBS_OFF: ' home-interview-daily, typo , news-digest-brief' }).jobsOff;
   const lines: string[] = [];
   const on = jobsOn(off, (line) => lines.push(line));
   assert.equal(on.length, INSIGHT_JOBS.length - 1);

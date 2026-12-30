@@ -31,12 +31,14 @@ export type RequestContext = {
   client?: string | null;
   /** This user's monthly token cap, for example from their plan (#34). Unset: the caller's default. */
   userTokenLimit?: number | undefined;
+  /** Dollars the rows with this `page` may cost per credit cycle: a service job (#172). It replaces the caller's token cap. */
+  capUsd?: number | undefined;
 };
 
 export class BudgetExceededError extends Error {
   readonly used: number;
   readonly limit: number;
-  /** `service`: the shared monthly budget is used up. `user`: this user's own monthly limit is reached (#77). `caller`: a service caller's (#134). */
+  /** `service`: the shared monthly budget is used up. `user`: this user's own monthly limit is reached (#77). `caller`: a service caller's, or one of its jobs' (#134, #172). */
   readonly scope: 'service' | 'user' | 'caller';
   /** When the limit starts again: the end of the credit cycle, or the next UTC month for a token limit (#115). */
   readonly resetsAt: Date;
@@ -45,7 +47,7 @@ export class BudgetExceededError extends Error {
       scope === 'user'
         ? 'Monthly limit reached: your AI token limit for this month is used up'
         : scope === 'caller'
-          ? "Monthly limit reached: this caller's AI token limit for this month is used up"
+          ? "Monthly limit reached: this caller's AI limit for this month is used up"
           : 'Monthly limit reached: the AI token budget for this month is used up',
     );
     this.used = used;
@@ -106,7 +108,7 @@ export class ClaudeCaller {
    * else this month's tokens. It is a soft cap: the request that crosses it still finishes, and requests running at the
    * same time are each checked on their own.
    */
-  async checkBudget(userId?: string | null, userTokenLimit?: number, client?: string | null): Promise<void> {
+  async checkBudget({ userId, userTokenLimit, client, page, capUsd }: RequestContext = {}): Promise<void> {
     const now = this.options.now();
     const { credit } = this.options;
     if (credit) {
@@ -118,7 +120,11 @@ export class ClaudeCaller {
       if (used >= this.options.monthlyTokenLimit) throw new BudgetExceededError(used, this.options.monthlyTokenLimit, nextMonthStart(now));
     }
     const { callerMonthlyTokenLimit } = this.options;
-    if (client?.startsWith('service:') && callerMonthlyTokenLimit !== undefined) {
+    if (capUsd !== undefined && page) {
+      const { start, end } = cycleBounds(now, credit?.cycleDay ?? 1);
+      const spent = await spentSince(this.options.db, start, page);
+      if (spent >= capUsd) throw new BudgetExceededError(spent, capUsd, end, 'caller');
+    } else if (client?.startsWith('service:') && callerMonthlyTokenLimit !== undefined) {
       const spent = await clientMonthTokens(this.options.db, client, now);
       if (spent >= callerMonthlyTokenLimit) throw new BudgetExceededError(spent, callerMonthlyTokenLimit, nextMonthStart(now), 'caller');
     }
@@ -138,7 +144,7 @@ export class ClaudeCaller {
    * reason. The row of a stopped request has the code `aborted` and no tokens, because no answer says how many it used.
    */
   async create(params: Anthropic.MessageCreateParamsNonStreaming, context: RequestContext = {}, signal?: AbortSignal): Promise<Anthropic.Message> {
-    await this.checkBudget(context.userId, context.userTokenLimit, context.client);
+    await this.checkBudget(context);
     signal?.throwIfAborted();
     const started = Date.now();
     const base = { conversationId: context.conversationId ?? null, userId: context.userId ?? null, client: context.client ?? null, app: context.app ?? null, page: context.page ?? null };
