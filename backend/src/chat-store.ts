@@ -14,9 +14,13 @@ export class ChatStore {
     this.db = db;
   }
 
-  /** The history of this owner's conversation, or null when there is none (or it is someone else's). */
+  /**
+   * The history of this owner's conversation for a new message, or null when there is none (or it is someone else's).
+   * The message counts as the last one from now on, also when its turn fails and is not saved, so the retention job
+   * (chat-retention.ts) never deletes a conversation that is in use (#106).
+   */
   async load(id: string, owner: string): Promise<Messages | null> {
-    const { rows } = await this.db.query<{ messages: Messages }>('select messages from chat_conversations where id = $1 and owner = $2', [id, owner]);
+    const { rows } = await this.db.query<{ messages: Messages }>('update chat_conversations set updated_at = now() where id = $1 and owner = $2 returning messages', [id, owner]);
     return rows[0]?.messages ?? null;
   }
 
