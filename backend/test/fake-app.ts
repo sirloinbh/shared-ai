@@ -54,7 +54,7 @@ export type FakeCall = { tool: string; caller: ReturnType<typeof callerOf>; inpu
 
 /** Serves a fake app on a free port. `tools` and `down` can change while it runs. */
 export async function startFakeApp(app: string, publicKey: KeyObject, tools: unknown[] = WORKOUT_TOOLS) {
-  const state = { tools, down: false, /** Answer every request with this status. */ refuse: undefined as number | undefined, calls: [] as FakeCall[], lists: [] as ReturnType<typeof callerOf>[] };
+  const state = { tools, down: false, /** Answer every request with this status. */ refuse: undefined as number | undefined, /** Answer every call with this instead of an echo. */ result: undefined as unknown, calls: [] as FakeCall[], lists: [] as ReturnType<typeof callerOf>[] };
   const server = express();
   server.use(express.json());
   const seen = createSeenTokens();
@@ -88,7 +88,7 @@ export async function startFakeApp(app: string, publicKey: KeyObject, tools: unk
       if (!tool) throw new CallError(404, 'Tool not found');
       if (!caller.scopes.includes(tool.scope)) throw new CallError(403, `Scope ${tool.scope} is required`);
       state.calls.push({ tool: tool.name, caller: callerOf(caller), input: req.body });
-      res.json({ result: { tool: tool.name, echo: req.body } });
+      res.json({ result: state.result === undefined ? { tool: tool.name, echo: req.body } : state.result });
     } catch (err) {
       fail(res, err);
     }

@@ -10,29 +10,43 @@ import type { Db } from './db.js';
 export type Price = { input: number; output: number; cacheRead: number; cacheWrite: number };
 
 /**
- * From https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-22 (5-minute cache writes; Haiku 5.5 for
- * prompts up to 100,000 tokens). Matched by prefix, so a dated model ID finds its row.
+ * From https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-30 (5-minute cache writes). Matched by
+ * prefix, so a dated model ID finds its row. A longer prompt costs more only where LONG_PROMPT_PRICES says so.
  */
 export const PRICES: Readonly<Record<string, Price>> = {
   'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+  'claude-opus-5-6': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
   'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  'claude-sonnet-5-6': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
   'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
 };
 
+/** Input tokens of one request, cached or not, above which LONG_PROMPT_PRICES apply to the whole request. */
+export const LONG_PROMPT_TOKENS = 100_000;
+
+export const LONG_PROMPT_PRICES: Readonly<Record<string, Price>> = {
+  'claude-haiku-5-5': { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 },
+};
+
+/** USD for one web search ($10 per 1,000), on top of the tokens. */
+export const WEB_SEARCH_USD = 0.01;
+
 /** A model not in the table costs as much as the most expensive one, so the estimate errs high, never low. */
 const FALLBACK: Price = PRICES['claude-fable-5-2']!;
 
-export function priceOf(model: string): Price {
+export function priceOf(model: string, longPrompt = false): Price {
   const key = Object.keys(PRICES).find((k) => model === k || model.startsWith(`${k}-`));
-  return key ? PRICES[key]! : FALLBACK;
+  if (!key) return FALLBACK;
+  return (longPrompt ? LONG_PROMPT_PRICES[key] : undefined) ?? PRICES[key]!;
 }
 
 export type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number };
 
-export function costUsd(model: string, tokens: Tokens): number {
-  const p = priceOf(model);
-  return (tokens.input * p.input + tokens.output * p.output + tokens.cacheRead * p.cacheRead + tokens.cacheWrite * p.cacheWrite) / 1_000_000;
+/** `longPrompt`: the request (or each request of the sum) had more than LONG_PROMPT_TOKENS input tokens. */
+export function costUsd(model: string, tokens: Tokens, extra: { longPrompt?: boolean; webSearches?: number } = {}): number {
+  const p = priceOf(model, extra.longPrompt);
+  return (tokens.input * p.input + tokens.output * p.output + tokens.cacheRead * p.cacheRead + tokens.cacheWrite * p.cacheWrite) / 1_000_000 + (extra.webSearches ?? 0) * WEB_SEARCH_USD;
 }
 
 /** CLAUDE_CREDIT_BUDGET_USD and CLAUDE_CREDIT_CYCLE_DAY. */
@@ -61,14 +75,16 @@ export function cycleBounds(now: Date, cycleDay: number): { start: Date; end: Da
 
 /** Estimated dollars of every ai_usage row since `start`. */
 export async function spentSince(db: Db, start: Date): Promise<number> {
-  const { rows } = await db.query<{ model: string; input: string; output: string; cache_read: string; cache_write: string }>(
-    `select model, sum(input_tokens)::text as input, sum(output_tokens)::text as output,
-            sum(cache_read_tokens)::text as cache_read, sum(cache_write_tokens)::text as cache_write
-       from ai_usage where created_at >= $1 group by model`,
+  const { rows } = await db.query<{ model: string; long_prompt: boolean; input: string; output: string; cache_read: string; cache_write: string; web_searches: string }>(
+    `select model, (input_tokens + cache_read_tokens + cache_write_tokens) > ${LONG_PROMPT_TOKENS} as long_prompt,
+            sum(input_tokens)::text as input, sum(output_tokens)::text as output,
+            sum(cache_read_tokens)::text as cache_read, sum(cache_write_tokens)::text as cache_write,
+            sum(web_searches)::text as web_searches
+       from ai_usage where created_at >= $1 group by model, long_prompt`,
     [start],
   );
   return rows.reduce(
-    (sum, r) => sum + costUsd(r.model, { input: Number(r.input), output: Number(r.output), cacheRead: Number(r.cache_read), cacheWrite: Number(r.cache_write) }),
+    (sum, r) => sum + costUsd(r.model, { input: Number(r.input), output: Number(r.output), cacheRead: Number(r.cache_read), cacheWrite: Number(r.cache_write) }, { longPrompt: r.long_prompt, webSearches: Number(r.web_searches) }),
     0,
   );
 }

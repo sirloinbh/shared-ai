@@ -6,27 +6,30 @@ import Anthropic from '@anthropic-ai/sdk';
 import { BudgetExceededError, ClaudeCaller, type MessagesClient, limitMessage } from '../src/claude.js';
 import { loadConfig } from '../src/config.js';
 import type { Db } from '../src/db.js';
-import { costUsd, currentPace, cycleBounds, paceOf, priceOf, PRICES, spentSince } from '../src/pace.js';
+import { costUsd, LONG_PROMPT_TOKENS, currentPace, cycleBounds, paceOf, priceOf, PRICES, spentSince } from '../src/pace.js';
 
-type Usage = { model: string; input: number; output: number; cacheRead: number; cacheWrite: number; at: Date };
+type Usage = { model: string; input: number; output: number; cacheRead: number; cacheWrite: number; webSearches?: number; at: Date };
+
+const isLong = (r: Usage) => r.input + r.cacheRead + r.cacheWrite > LONG_PROMPT_TOKENS;
 
 /** ai_usage in memory: the per-model sum of pace.ts and the insert of usage.ts. */
 function fakeDb(rows: Usage[], now: () => Date = () => new Date()): Db {
   return {
     query: async <R>(text: string, values: unknown[] = []) => {
       if (/^\s*insert into ai_usage/i.test(text)) {
-        rows.push({ model: String(values[3]), input: Number(values[4]), output: Number(values[5]), cacheRead: Number(values[6]), cacheWrite: Number(values[7]), at: now() });
+        rows.push({ model: String(values[3]), input: Number(values[4]), output: Number(values[5]), cacheRead: Number(values[6]), cacheWrite: Number(values[7]), webSearches: Number(values[14]), at: now() });
         return { rows: [] as R[] };
       }
       if (/group by model/.test(text)) {
         const since = values[0] as Date;
         const byModel = new Map<string, Usage>();
         for (const r of rows.filter((x) => x.at >= since)) {
-          const sum = byModel.get(r.model) ?? { ...r, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-          byModel.set(r.model, { ...sum, input: sum.input + r.input, output: sum.output + r.output, cacheRead: sum.cacheRead + r.cacheRead, cacheWrite: sum.cacheWrite + r.cacheWrite });
+          const key = `${r.model} ${isLong(r)}`;
+          const sum = byModel.get(key) ?? { ...r, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, webSearches: 0 };
+          byModel.set(key, { ...sum, webSearches: (sum.webSearches ?? 0) + (r.webSearches ?? 0), input: sum.input + r.input, output: sum.output + r.output, cacheRead: sum.cacheRead + r.cacheRead, cacheWrite: sum.cacheWrite + r.cacheWrite });
         }
         return {
-          rows: [...byModel.values()].map((r) => ({ model: r.model, input: String(r.input), output: String(r.output), cache_read: String(r.cacheRead), cache_write: String(r.cacheWrite) })) as R[],
+          rows: [...byModel.values()].map((r) => ({ model: r.model, long_prompt: [...byModel].some(([k, v]) => v === r && k.endsWith('true')), web_searches: String(r.webSearches), input: String(r.input), output: String(r.output), cache_read: String(r.cacheRead), cache_write: String(r.cacheWrite) })) as R[],
         };
       }
       throw new Error(`unexpected query: ${text}`);
@@ -42,6 +45,30 @@ test('each model costs its listed price, and a dated ID finds its row', () => {
   assert.equal(costUsd('claude-haiku-5-5', { input: 0, output: 2_000_000, cacheRead: 0, cacheWrite: 0 }), 1);
   assert.equal(costUsd('claude-fable-5-2', { input: 0, output: 1_000, cacheRead: 0, cacheWrite: 0 }), 0.04);
   assert.deepEqual(priceOf('claude-opus-5-5-20261201'), PRICES['claude-opus-5-5']);
+});
+
+test('the current models have their own price, not the fallback (#165)', () => {
+  assert.equal(costUsd('claude-opus-5-6', MILLION), 4 + 20 + 0.2 + 5);
+  assert.equal(costUsd('claude-sonnet-5-6', MILLION), 2 + 10 + 0.1 + 2.5);
+});
+
+test('Haiku 5.5 costs more for a request over 100,000 input tokens, other models do not (#165)', () => {
+  assert.equal(costUsd('claude-haiku-5-5', MILLION, { longPrompt: true }), 0.5 + 2.5 + 0.05 + 0.625);
+  assert.equal(costUsd('claude-opus-5-6', MILLION, { longPrompt: true }), costUsd('claude-opus-5-6', MILLION));
+});
+
+test('the spend prices each request by its own prompt length and adds the web searches (#165)', async () => {
+  const at = new Date('2026-12-21T00:00:00Z');
+  const haiku = { model: 'claude-haiku-5-5', output: 0, cacheWrite: 0, at };
+  // Two requests at the border stay cheap, although their sum is over it; one token more, cached or not, is a long prompt.
+  const rows: Usage[] = [
+    { ...haiku, input: 100_000, cacheRead: 0 },
+    { ...haiku, input: 100_000, cacheRead: 0 },
+    { ...haiku, input: 100_000, cacheRead: 1 },
+    { model: 'claude-fable-5-2', input: 0, output: 0, cacheRead: 0, cacheWrite: 0, webSearches: 15, at },
+  ];
+  const spent = await spentSince(fakeDb(rows), new Date('2026-12-19T15:00:00Z'));
+  assert.ok(Math.abs(spent - (0.02 + 0.05 + 0.05e-6 + 0.15)) < 1e-9, `spent ${spent}`);
 });
 
 test('an unknown model costs as much as the most expensive one', () => {

@@ -13,7 +13,7 @@ async function start(withToken = true, credit?: { budgetUsd: number; cycleDay: n
   const db: Db = {
     query: async <R>(text: string, values: unknown[] = []) => {
       queries.push({ text, values });
-      if (/group by model/.test(text)) return { rows: [{ model: 'claude-opus-5-5', input: '1000000', output: '500000', cache_read: '0', cache_write: '0' }] as R[] };
+      if (/group by model/.test(text)) return { rows: [{ model: 'claude-opus-5-5', long_prompt: false, web_searches: '0', input: '1000000', output: '500000', cache_read: '0', cache_write: '0' }] as R[] };
       if (/group by client/.test(text)) return { rows: [{ client: 'service:dev-career-portfolio', total: '700' }] as R[] };
       return { rows: [{ user_id: 'u2', total: '900' }, { user_id: 'u1', total: '120' }] as R[] };
     },

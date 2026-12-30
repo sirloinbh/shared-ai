@@ -156,6 +156,7 @@ export class ClaudeCaller {
         latencyMs: Date.now() - started,
         stopReason: null,
         toolCalls: 0,
+        webSearches: 0,
         errorCode: errorCode(err),
       });
       signal?.throwIfAborted();
@@ -172,6 +173,7 @@ export class ClaudeCaller {
       latencyMs: Date.now() - started,
       stopReason: message.stop_reason,
       toolCalls: message.content.filter((b) => b.type === 'tool_use').length,
+      webSearches: usage.server_tool_use?.web_search_requests ?? 0,
       errorCode: null,
     });
     return message;

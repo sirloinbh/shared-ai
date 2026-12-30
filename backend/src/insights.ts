@@ -4,6 +4,8 @@
 // second run. A job whose app serves no read tool is skipped. The pace of the credit cycle (pace.ts, ADR-0036) picks the
 // model and the length; with the usable credit spent, the jobs pause. home reads new insights through
 // POST /api/service/insights, stores them and sends them (project-standards #1719).
+import { createHash } from 'node:crypto';
+
 import type { ClaudeCaller } from './claude.js';
 import type { Db } from './db.js';
 import type { HubTool, ToolHub } from './hub.js';
@@ -13,13 +15,19 @@ import { type Range, reviewRange } from './period-review.js';
 import { Attempts, runAndStore, type RunResult } from './scheduled-run.js';
 import { readOnlyView, reviewWeek } from './weekly-review.js';
 
-export type InsightJob = { id: string; app: string; period: Period; title: string; ask: string };
+/**
+ * How a job sees without Claude that its app has new records (#165). `records`: the tool returns at least one row for the
+ * period. `changed`: the tool's answer is not the one the last stored insight was written from.
+ */
+export type NewsCheck = { tool: string; rule: 'records' | 'changed'; input: (range: Range) => Record<string, unknown> };
+
+export type InsightJob = { id: string; app: string; period: Period; title: string; ask: string; news?: NewsCheck };
 
 /** The first set (project-standards #1718). Each `ask` says what to look at; the shared prompt sets the form. */
 export const INSIGHT_JOBS: readonly InsightJob[] = [
-  { id: 'mock-trading-daily', app: 'mock-trading', period: 'day', title: 'Picks and news', ask: "Review yesterday's picks and trades against how the prices moved, and the news that mattered for the holdings." },
+  { id: 'mock-trading-daily', app: 'mock-trading', period: 'day', title: 'Picks and news', ask: "Review yesterday's picks and trades against how the prices moved, and the news that mattered for the holdings.", news: { tool: 'list_holdings', rule: 'changed', input: () => ({}) } },
   { id: 'news-digest-daily', app: 'news-digest', period: 'day', title: 'Security and tech news', ask: "Pick yesterday's items that matter most: security advisories first (especially ones that affect the owner's projects), then developer and job topics." },
-  { id: 'study-log-daily', app: 'study-log', period: 'day', title: 'Review quiz', ask: "From yesterday's study records and the reviews due, write five short quiz questions with their answers, and say what to review today." },
+  { id: 'study-log-daily', app: 'study-log', period: 'day', title: 'Review quiz', ask: "From yesterday's study records and the reviews due, write five short quiz questions with their answers, and say what to review today.", news: { tool: 'list_study_logs', rule: 'records', input: (range) => ({ from: range.start, to: range.end, limit: 1 }) } },
   { id: 'workout-memo-weekly', app: 'workout-memo', period: 'week', title: 'Training review', ask: 'Review the week of training: volume per muscle group, progressive overload against the goals, and what to change next week.' },
   { id: 'health-log-weekly', app: 'health-log', period: 'week', title: 'Meals and sleep', ask: 'Review the week of meals and sleep: patterns, the days that stood out, and one or two changes for next week.' },
   { id: 'plan-routine-weekly', app: 'plan-routine', period: 'week', title: 'Routines', ask: 'Review the week of plans and routines: what was kept, what slipped and why, and how to adjust the routines.' },
@@ -62,6 +70,19 @@ export function insightPrompt(job: InsightJob, range: Range, words: number): str
   ].join('\n');
 }
 
+const digestOf = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+/** Reads the app once. Without the tool the job runs as before: a renamed tool must not stop it for good. */
+async function readNews(deps: InsightDeps, job: InsightJob, range: Range, hub: ToolSource): Promise<{ isNew: boolean; digest?: string }> {
+  const tool = job.news && hub.list().find((t) => t.tool === job.news!.tool);
+  if (!job.news || !tool) return { isNew: true };
+  const result = await hub.call(tool.name, job.news.input(range), { client: 'insights' });
+  if (job.news.rule === 'records') return { isNew: !Array.isArray(result) || result.length > 0 };
+  const digest = digestOf(result);
+  const { rows } = await deps.db.query('select 1 from insight_inputs where job = $1 and digest = $2', [job.id, digest]);
+  return { isNew: rows.length === 0, digest };
+}
+
 export type Insight = { job: string; app: string; period: Period; start: string; end: string; title: string; body: string; model: string; createdAt: string };
 
 export type InsightDeps = { db: Db; caller: ClaudeCaller | undefined; hub: ToolHub; model: string; credit?: CreditCycle | undefined; log?: (line: string) => void };
@@ -72,22 +93,31 @@ export type InsightResult = RunResult | 'too-early';
 export async function runInsight(deps: InsightDeps, job: InsightJob, now = new Date()): Promise<InsightResult> {
   const range = insightRange(job.period, now);
   if (!range) return 'too-early';
+  const hub = appView(deps.hub, job.app);
+  let digest: string | undefined;
   return runAndStore(
     deps,
     {
       label: `insight ${job.id}`,
       period: job.period,
-      hub: appView(deps.hub, job.app),
+      hub,
+      hasNews: async () => {
+        const news = await readNews(deps, job, range, hub);
+        digest = news.digest;
+        return news.isNew;
+      },
       exists: async () => (await deps.db.query('select 1 from insights where job = $1 and period_start = $2', [job.id, range.start])).rows.length > 0,
       // An insight is about half a review.
       request: (plan) => ({ system: insightPrompt(job, range, Math.round(plan.words / 2)), prompt: `Write the insight "${job.title}".` }),
       context: { app: job.app, page: `insight:${job.id}`, client: 'insights' },
-      store: async (body, model) =>
-        void (await deps.db.query(
+      store: async (body, model) => {
+        await deps.db.query(
           `insert into insights (job, period_start, period_end, app, period, title, body, model) values ($1, $2, $3, $4, $5, $6, $7, $8)
          on conflict (job, period_start) do nothing`,
           [job.id, range.start, range.end, job.app, job.period, job.title, body, model],
-        )),
+        );
+        if (digest) await deps.db.query('insert into insight_inputs (job, digest) values ($1, $2) on conflict (job) do update set digest = excluded.digest, updated_at = now()', [job.id, digest]);
+      },
     },
     now,
   );
