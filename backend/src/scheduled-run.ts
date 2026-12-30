@@ -12,9 +12,10 @@ export type ScheduledDeps = { db: Db; caller: ClaudeCaller | undefined; model: s
 
 /**
  * `unfinished`: Claude answered, but the answer was cut off, refused or still asked for a tool. Nothing is stored.
+ * `nothing-new`: the app has no new records for the job, so Claude was not asked (#165).
  * `unreachable`: it failed before Claude gave any answer, so it cost nothing (#112); `failed` is every other failure.
  */
-export type RunResult = 'created' | 'exists' | 'no-claude' | 'no-tools' | 'empty' | 'unfinished' | 'paused' | 'budget' | 'unreachable' | 'failed';
+export type RunResult = 'created' | 'exists' | 'no-claude' | 'no-tools' | 'nothing-new' | 'empty' | 'unfinished' | 'paused' | 'budget' | 'unreachable' | 'failed';
 
 export type ScheduledRun = {
   /** For log lines, for example `weekly review`. */
@@ -23,6 +24,8 @@ export type ScheduledRun = {
   hub: ToolSource;
   /** True when this period already has its row. */
   exists: () => Promise<boolean>;
+  /** False: the app has nothing new to write about, so the run ends before Claude is asked. */
+  hasNews?: () => Promise<boolean>;
   request: (plan: Plan) => { system: string; prompt: string };
   context: { app: string | null; page: string; client: string };
   store: (body: string, model: string) => Promise<void>;
@@ -37,6 +40,7 @@ export async function runAndStore(deps: ScheduledDeps, run: ScheduledRun, now: D
     if (run.hub.list().length === 0) return 'no-tools';
     const plan = await currentPlan(deps.db, deps.credit, deps.model, run.period, now);
     if (!plan) return 'paused';
+    if (run.hasNews && !(await run.hasNews())) return 'nothing-new';
     const { system, prompt } = run.request(plan);
     const { message, stopReason, stepLimit } = await runToolLoop({
       caller: deps.caller,
@@ -77,6 +81,8 @@ const MAX_ATTEMPTS = 3;
 /** The wait after the first failure that cost nothing. It doubles each time, up to the longest one. */
 const FIRST_RETRY_MS = 5 * 60_000;
 const LONGEST_RETRY_MS = 6 * 3_600_000;
+/** The wait before an app without new records is read again: records of yesterday may still be added during the day. */
+const NOTHING_NEW_RETRY_MS = 3 * 3_600_000;
 
 /** What one scheduler tried so far, by period (and job), in memory: a restart starts from zero. */
 export class Attempts {
@@ -99,6 +105,7 @@ export class Attempts {
     if (result === 'created' || result === 'exists') p.used = MAX_ATTEMPTS;
     else if (result === 'empty' || result === 'unfinished') p.used += 2;
     else if (result === 'failed') p.used += 1;
+    else if (result === 'nothing-new') p.retryAt = now.getTime() + NOTHING_NEW_RETRY_MS;
     else if (result === 'unreachable') p.retryAt = now.getTime() + Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** p.free++);
     this.periods.set(key, p);
   }

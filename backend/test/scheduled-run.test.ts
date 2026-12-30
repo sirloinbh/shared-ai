@@ -30,6 +30,15 @@ test('failures that cost nothing do not use up the period, but wait longer each 
   assert.equal(attempts.due('another', NOW), true);
 });
 
+test('a period without new records is read again after three hours and keeps its attempts (#165)', () => {
+  const attempts = new Attempts();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(attempts.due('d', later(i * 180)), true);
+    attempts.record('d', 'nothing-new', later(i * 180));
+    assert.equal(attempts.due('d', later(i * 180 + 179)), false);
+  }
+});
+
 test('a stored text ends the period, two unusable answers do, and a pause or a spent budget does not (#112)', () => {
   const left = (...results: Parameters<Attempts['record']>[1][]) => {
     const attempts = new Attempts();

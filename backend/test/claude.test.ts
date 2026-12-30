@@ -110,6 +110,16 @@ test('each Claude request leaves one usage row with the tokens from usage', asyn
   assert.equal(await monthTokens(db, new Date()), 132);
 });
 
+test('the web searches of a request are kept in its row (#165)', async () => {
+  const inserts: unknown[][] = [];
+  const db: Db = { query: async <R>(text: string, values: unknown[] = []) => (/insert into ai_usage/.test(text) && inserts.push(values), { rows: [] as R[] }) };
+  const { client } = fakeClient([message({ usage: { server_tool_use: { web_search_requests: 3, web_fetch_requests: 1 } } }), message({})]);
+  const caller = new ClaudeCaller({ client, db, monthlyTokenLimit: 10_000 });
+  await caller.create(params);
+  await caller.create(params);
+  assert.deepEqual(inserts.map((v) => v[14]), [3, 0]);
+});
+
 test('a failed request leaves a row with an error code and no message text', async () => {
   const { db, rows } = fakeDb();
   const failure = new Anthropic.RateLimitError(429, { type: 'error', error: { type: 'rate_limit_error', message: 'secret prompt text' } }, 'rate limited', new Headers());

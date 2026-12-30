@@ -35,10 +35,13 @@ type Row = { job: string; start: string; end: string; app: string; period: strin
 
 function fakeDb(now: () => Date = () => new Date('2026-12-27T11:31:00Z')) {
   const rows: Row[] = [];
+  const digests = new Map<string, string>();
   const db: Db = {
     query: async <R>(sql: string, values: unknown[] = []) => {
       if (/sum\(input_tokens/.test(sql)) return { rows: [{ total: '0' }] as R[] };
       if (/insert into ai_usage/.test(sql)) return { rows: [] as R[] };
+      if (/select 1 from insight_inputs/.test(sql)) return { rows: (digests.get(String(values[0])) === values[1] ? [{}] : []) as R[] };
+      if (/insert into insight_inputs/.test(sql)) return digests.set(String(values[0]), String(values[1])), { rows: [] as R[] };
       if (/select 1 from insights/.test(sql)) return { rows: (rows.some((r) => r.job === values[0] && r.start === values[1]) ? [{}] : []) as R[] };
       if (/insert into insights/.test(sql)) {
         const [job, start, end, app, period, title, body, model] = values as string[];
@@ -137,6 +140,54 @@ test('a job of an app without read tools is skipped; before its time, without a 
     assert.equal(await runInsight(s.deps, WORKOUT_WEEKLY, SUNDAY_EVENING), 'unreachable');
     assert.equal(s.requests.length, 1 + 1);
     assert.equal(s.store.rows.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+const NEXT_DAY = new Date(SUNDAY_EVENING.getTime() + 86_400_000);
+const DAILY: InsightJob = { ...WORKOUT_WEEKLY, id: 'workout-memo-daily', period: 'day' };
+
+test('a job that needs records does not ask Claude on a day without any (#165)', async () => {
+  const s = await setup([message([text('Quiz.')])]);
+  const job: InsightJob = { ...DAILY, news: { tool: 'list_workouts', rule: 'records', input: (range) => ({ from: range.start, to: range.end }) } };
+  try {
+    s.app.state.result = [];
+    assert.equal(await runInsight(s.deps, job, SUNDAY_EVENING), 'nothing-new');
+    assert.equal(s.requests.length, 0);
+    assert.equal(s.store.rows.length, 0);
+    assert.deepEqual(s.app.state.calls.at(-1)?.input, { from: '2026-12-26', to: '2026-12-26' });
+    // Yesterday's record was added later in the day.
+    s.app.state.result = [{ id: 1 }];
+    assert.equal(await runInsight(s.deps, job, SUNDAY_EVENING), 'created');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a job that needs a change runs again only when the app answers something else (#165)', async () => {
+  const s = await setup([message([text('First.')]), message([text('Half')], 'max_tokens'), message([text('Second.')])]);
+  const job: InsightJob = { ...DAILY, news: { tool: 'list_workouts', rule: 'changed', input: () => ({}) } };
+  try {
+    s.app.state.result = [{ symbol: 'A' }];
+    assert.equal(await runInsight(s.deps, job, SUNDAY_EVENING), 'created');
+    assert.equal(await runInsight(s.deps, job, NEXT_DAY), 'nothing-new');
+    s.app.state.result = [{ symbol: 'B' }];
+    // An answer that was not stored does not count as written.
+    assert.equal(await runInsight(s.deps, job, NEXT_DAY), 'unfinished');
+    assert.equal(await runInsight(s.deps, job, NEXT_DAY), 'created');
+    assert.equal(s.requests.length, 3);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the daily quiz and the trading insight check for new records; without that tool a job runs as before (#165)', async () => {
+  const checks = INSIGHT_JOBS.filter((j) => j.news).map((j) => [j.id, j.news!.tool, j.news!.rule]);
+  assert.deepEqual(checks, [['mock-trading-daily', 'list_holdings', 'changed'], ['study-log-daily', 'list_study_logs', 'records']]);
+  const s = await setup([message([text('Done.')])]);
+  try {
+    assert.equal(await runInsight(s.deps, { ...DAILY, news: { tool: 'gone_tool', rule: 'records', input: () => ({}) } }, SUNDAY_EVENING), 'created');
   } finally {
     await s.close();
   }

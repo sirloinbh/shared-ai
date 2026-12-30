@@ -38,7 +38,7 @@ function fakeDb(spentUsd = 0) {
   const weekly = new Map<string, string>();
   const db: Db = {
     query: async <R>(sql: string, values: unknown[] = []) => {
-      if (/group by model/.test(sql)) return { rows: (spentUsd ? [{ model: 'claude-opus-5-5', input: String(spentUsd * 250_000), output: '0', cache_read: '0', cache_write: '0' }] : []) as R[] };
+      if (/group by model/.test(sql)) return { rows: (spentUsd ? [{ model: 'claude-opus-5-5', long_prompt: false, web_searches: '0', input: String(spentUsd * 250_000), output: '0', cache_read: '0', cache_write: '0' }] : []) as R[] };
       if (/sum\(input_tokens/.test(sql)) return { rows: [{ total: '0' }] as R[] };
       if (/insert into ai_usage/.test(sql)) return { rows: [] as R[] };
       if (/select 1 from period_reviews/.test(sql)) return { rows: (reviews.has(`${values[0]}:${values[1]}`) ? [{}] : []) as R[] };

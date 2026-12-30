@@ -18,14 +18,16 @@ export type UsageRow = {
   latencyMs: number;
   stopReason: string | null;
   toolCalls: number;
+  /** Web searches Claude ran in this request; each one is billed. */
+  webSearches: number;
   errorCode: string | null;
 };
 
 export async function recordUsage(db: Db, row: UsageRow): Promise<void> {
   await db.query(
     `insert into ai_usage (conversation_id, app, page, model, input_tokens, output_tokens, cache_read_tokens,
-       cache_write_tokens, latency_ms, stop_reason, tool_calls, error_code, user_id, client)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+       cache_write_tokens, latency_ms, stop_reason, tool_calls, error_code, user_id, client, web_searches)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       row.conversationId,
       row.app,
@@ -41,6 +43,7 @@ export async function recordUsage(db: Db, row: UsageRow): Promise<void> {
       row.errorCode,
       row.userId,
       row.client,
+      row.webSearches,
     ],
   );
 }

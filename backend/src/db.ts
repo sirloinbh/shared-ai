@@ -119,6 +119,22 @@ export const MIGRATIONS: readonly { id: string; sql: string }[] = [
       create index ai_usage_client_month on ai_usage (client, created_at);
     `,
   },
+  {
+    // #165: web searches are billed per search, next to the tokens.
+    id: '008_ai_usage_web_searches',
+    sql: 'alter table ai_usage add column web_searches integer not null default 0;',
+  },
+  {
+    // #165: a digest of the app data a job read last, so a day on which nothing changed makes no Claude call.
+    id: '009_insight_inputs',
+    sql: `
+      create table insight_inputs (
+        job text primary key,
+        digest text not null,
+        updated_at timestamptz not null default now()
+      );
+    `,
+  },
 ];
 
 type Client = Db & { release: () => void };
