@@ -70,7 +70,7 @@ export type ServerConfig = HubConfig & {
   openToUsers: boolean;
   anthropicApiKey: string | undefined;
   model: string;
-  /** Ids of scheduled insight jobs that do not run (AI_JOBS_OFF, comma separated). */
+  /** Ids of insight jobs and service jobs that do not run (AI_JOBS_OFF, comma separated). */
   jobsOff: string[];
   /** The shared sign-in service on the shared-auth network (AUTH_INTERNAL_URL). Unset: the AI shell is off. */
   authUrl: string | undefined;

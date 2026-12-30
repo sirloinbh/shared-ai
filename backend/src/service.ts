@@ -1,6 +1,7 @@
 // The service-token caller API (#53): the same chat turn and the same tools as the AI shell, for an app's backend.
 //   POST /api/service/chat          one conversation turn as a server-sent event stream (events as in chat.ts)
 // Both chat and tools take `actingUser`, the user a call is for: a user ID, or `system` for a scheduled job.
+//                                 with `job` it is one of the caller's fixed jobs instead (service-jobs.ts, #172)
 //   POST /api/service/tools/:tool   one tool call: { input } -> { result }; :tool is the hub name, e.g. cert_manager__list_earned_certifications
 //   POST /api/service/weekly-review the latest weekly review: -> { review } (null when none yet)
 //   POST /api/service/review     { period: 'day' | 'week' | 'month' } the latest review of that period: -> { review } (null when none yet)
@@ -28,6 +29,7 @@ import { openAppsView, runToolLoop, type ToolSource, type TurnProgress, withoutT
 import { openToAll } from './apps.js';
 import { resultSummary } from './summary.js';
 import { authenticateService, type ServiceCaller } from './service-auth.js';
+import { JOB_PROMPT, jobPage, SERVICE_JOBS, type ServiceJob } from './service-jobs.js';
 import type { Insight } from './insights.js';
 import type { PeriodReview, StoredPeriod } from './period-review.js';
 import type { WeeklyReview } from './weekly-review.js';
@@ -42,6 +44,8 @@ export type ServiceDeps = {
   /** AI_OPEN_TO_USERS: a call may be for any user, and `actingUser` is then required. */
   openToUsers?: boolean;
   model: string;
+  /** AI_JOBS_OFF: ids of service jobs that answer 403 with the code `job_off`. */
+  jobsOff?: readonly string[];
   /** The latest weekly review (weekly-review.ts); left out, /service/weekly-review answers 404. */
   latestReview?: () => Promise<WeeklyReview | undefined>;
   /** The latest daily or monthly review (period-review.ts); left out, /service/review answers 404 for those periods. */
@@ -72,7 +76,7 @@ const CHAT_BODY_KB = 256;
 const BODY_KB = 32;
 /** Seconds a caller should wait when an app does not answer: a restart takes less, and the hub reads the lists every 3 minutes. */
 const APP_RETRY_SECONDS = '60';
-const ServiceBodySchema = chatBodySchema(MAX_PROMPT_CHARS);
+const ServiceBodySchema = chatBodySchema(MAX_PROMPT_CHARS).extend({ job: z.string().min(1).max(64).optional() });
 
 /** The 400 text for a chat body: the first wrong field, with the limit when it is too long. Never the value. */
 function bodyError(error: z.ZodError): string {
@@ -104,6 +108,13 @@ function viewFor(hub: ToolSource, caller: ServiceCaller): ToolSource {
     },
   };
 }
+
+/** What a job sees of the hub: nothing, so its turn is a single request without tools. */
+const NO_TOOLS: ToolSource = {
+  list: () => [],
+  get: () => undefined,
+  call: () => Promise.reject(new ToolCallError(403, 'A job has no tools')),
+};
 
 export function createServiceRouter(deps: ServiceDeps): Router {
   const router = Router();
@@ -303,6 +314,13 @@ export function createServiceRouter(deps: ServiceDeps): Router {
       if (acting.status === 403) deps.events?.hit('tool_call.refused', caller.name, 'chat:not_allowed_user');
       return void (note(caller.name, 'chat', acting.status), res.status(acting.status).json({ error: acting.error }));
     }
+    const job = SERVICE_JOBS.find((j) => j.id === body.data.job && j.caller === caller.name);
+    if (body.data.job !== undefined) {
+      // Another caller's job gets the same answer as one that does not exist.
+      if (!job) return void (note(caller.name, 'chat', 400), res.status(400).json({ error: 'Unknown job' }));
+      if (body.data.conversationId !== undefined) return void (note(caller.name, 'chat', 400), res.status(400).json({ error: 'A job has no conversation: leave conversationId out' }));
+      if (deps.jobsOff?.includes(job.id)) return void (note(caller.name, 'chat', 403), res.status(403).json({ error: 'This job is turned off', code: 'job_off' }));
+    }
     if ((running.get(caller.name) ?? 0) >= maxConcurrent) {
       deps.events?.hit('rate_limit.hit', 'ai_service_concurrent');
       note(caller.name, 'chat', 429);
@@ -310,14 +328,14 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     }
     running.set(caller.name, (running.get(caller.name) ?? 0) + 1);
     try {
-      await turn(res, caller, deps.caller, body.data, acting);
+      await turn(res, caller, deps.caller, body.data, acting, job);
     } finally {
       running.set(caller.name, running.get(caller.name)! - 1);
     }
   });
 
   /** One chat turn, from loading the conversation to the end of the stream. */
-  async function turn(res: Response, caller: ServiceCaller, claude: ClaudeCaller, data: z.infer<typeof ServiceBodySchema>, acting: { owner: string; userId?: string }): Promise<void> {
+  async function turn(res: Response, caller: ServiceCaller, claude: ClaudeCaller, data: z.infer<typeof ServiceBodySchema>, acting: { owner: string; userId?: string }, job: ServiceJob | undefined): Promise<void> {
     const { messages: input, context } = data;
 
     // A call without an ID is a one-off: nothing of it is stored, and its new ID only names its usage rows (#106).
@@ -348,12 +366,12 @@ export function createServiceRouter(deps: ServiceDeps): Router {
     try {
       const { messages, stopReason } = await runToolLoop({
         caller: claude,
-        hub: viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
-        request: { model: deps.model, max_tokens: CHAT_MAX_TOKENS, system: SYSTEM_PROMPT, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
+        hub: job ? NO_TOOLS : viewFor(acting.owner === deps.owner ? deps.hub : openAppsView(deps.hub), caller),
+        request: { ...(job ? { model: job.model, output_config: { effort: job.effort }, system: JOB_PROMPT } : { model: deps.model, system: SYSTEM_PROMPT }), max_tokens: CHAT_MAX_TOKENS, messages: [...withoutThinking(history), userTurn(context, (deps.now ?? (() => new Date()))(), input[0]!.content)] },
         firstApp: conversationApp(history, context.app),
         signal: gone,
         // userId signs the tool calls (loop.ts) and counts against that user's monthly limit; a scheduled job has none.
-        context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, page: context.page, client: `service:${caller.name}` },
+        context: { conversationId, ...(acting.userId ? { userId: acting.userId } : {}), app: context.app, ...(job ? { page: jobPage(job), capUsd: job.capUsd } : { page: context.page }), client: `service:${caller.name}` },
         // Only read tools are offered, so nothing asks; a tool that did would be refused.
         approve: () => Promise.resolve(false),
         hooks: {

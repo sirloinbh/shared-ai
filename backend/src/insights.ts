@@ -15,6 +15,7 @@ import type { ToolSource } from './loop.js';
 import type { CreditCycle, Period, Plan } from './pace.js';
 import { type Range, reviewRange } from './period-review.js';
 import { Attempts, runAndStore, type RunResult } from './scheduled-run.js';
+import { SERVICE_JOBS } from './service-jobs.js';
 import { readOnlyView, reviewWeek } from './weekly-review.js';
 
 /**
@@ -232,9 +233,9 @@ export async function insightsSince(db: Db, since: Date, apps: readonly string[]
   return rows.map((r) => ({ job: r.job, app: r.app, period: r.period, start: r.period_start, end: r.period_end, title: r.title, body: r.body, model: r.model, createdAt: new Date(r.created_at).toISOString() }));
 }
 
-/** The jobs without those in AI_JOBS_OFF. An unknown id is logged: a typo would leave a job on. */
+/** The insight jobs without those in AI_JOBS_OFF, which also names service jobs (service-jobs.ts). An unknown id is logged: a typo would leave a job on. */
 export function jobsOn(off: readonly string[], log: (line: string) => void = (line) => console.error(line)): InsightJob[] {
-  for (const id of off) if (!INSIGHT_JOBS.some((j) => j.id === id)) log(`AI_JOBS_OFF: there is no job ${id}`);
+  for (const id of off) if (![...INSIGHT_JOBS, ...SERVICE_JOBS].some((j) => j.id === id)) log(`AI_JOBS_OFF: there is no job ${id}`);
   return INSIGHT_JOBS.filter((j) => !off.includes(j.id));
 }
 

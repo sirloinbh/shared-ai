@@ -92,11 +92,11 @@ export async function lastPromptTokens(db: Db, conversationId: string): Promise<
   return Number(rows[0]?.tokens ?? 0);
 }
 
-/** One service caller's tokens this month. */
+/** One service caller's tokens this month, without its jobs, which have a dollar cap of their own (#172). */
 export async function clientMonthTokens(db: Db, client: string, now: Date): Promise<number> {
   const { rows } = await db.query<{ total: string | null }>(
     `select sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens)::text as total
-       from ai_usage where client = $1 and created_at >= $2`,
+       from ai_usage where client = $1 and created_at >= $2 and (page is null or page not like 'job:%')`,
     [client, monthStart(now)],
   );
   return Number(rows[0]?.total ?? 0);
