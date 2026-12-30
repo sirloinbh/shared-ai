@@ -121,11 +121,28 @@ etag_args=()
 # The 13 timers share one server IP, so a burst of merges used up the 60 unauthenticated calls an hour and every poll got 403 (#1751).
 # The ops token (the same SSM value as the deployment record, ADR-0014) raises the limit to 5000: it goes to curl on standard input,
 # never as an argument, and is never printed. Without a token, or when SSM fails, the call is unauthenticated as before.
+# A token that GitHub rejects (401 or 403: expired, revoked, or without access) must not stop every deploy (#1809): the call is made
+# once more without it, and the journal and the signal name the token, so it is replaced before the 60 calls an hour run out.
 ops_token=$(bash deploy/ssm-get.sh /sirloinbh/shared/github-ops-token 2> /dev/null) || ops_token=
 resp_headers=$(mktemp)
 state=
-if runs=$({ if [ -n "$ops_token" ]; then printf 'header = "Authorization: Bearer %s"\n' "$ops_token"; else :; fi; } | curl -fsS -m 30 -K - -D "$resp_headers" -H 'Accept: application/vnd.github+json' ${etag_args[@]+"${etag_args[@]}"} \
-  "https://api.github.com/repos/$repo/actions/runs?head_sha=$full&per_page=100"); then
+read_runs() {
+  { if [ -n "$ops_token" ]; then printf 'header = "Authorization: Bearer %s"\n' "$ops_token"; else :; fi; } | curl -fsS -m 30 -K - -D "$resp_headers" -H 'Accept: application/vnd.github+json' ${etag_args[@]+"${etag_args[@]}"} \
+    "https://api.github.com/repos/$repo/actions/runs?head_sha=$full&per_page=100"
+}
+token_note=
+got_runs=1
+runs=$(read_runs) || got_runs=
+if [ -z "$got_runs" ] && [ -n "$ops_token" ]; then
+  rejected=$(sed -nE 's/^HTTP\/[0-9.]+ (401|403).*/\1/p' "$resp_headers" | tail -n 1)
+  if [ -n "$rejected" ]; then
+    token_note=" (ops token rejected (HTTP $rejected): replace /sirloinbh/shared/github-ops-token)"
+    ops_token=
+    got_runs=1
+    runs=$(read_runs) || got_runs=
+  fi
+fi
+if [ -n "$got_runs" ]; then
   if [ -z "$runs" ] && [ -n "$cached_etag" ] && grep -qi '^HTTP/[0-9.]* 304' "$resp_headers"; then
     runs=$(tail -n +2 "$runs_cache")
   else
@@ -136,14 +153,31 @@ if runs=$({ if [ -n "$ops_token" ]; then printf 'header = "Authorization: Bearer
 fi
 rm -f "$resp_headers"
 if [ -z "$state" ]; then
-  say "could not read the CI state of $sha from GitHub; trying again on the next run"
-  signal fail "could not read the CI state of $sha from GitHub"
+  say "could not read the CI state of $sha from GitHub$token_note; trying again on the next run"
+  signal fail "could not read the CI state of $sha from GitHub$token_note"
   exit 0
 fi
 case "$state" in
   pending)
-    say "waiting for CI of $sha (deployed: $(cat .deployed 2> /dev/null || echo none))"
-    signal ok "waiting for CI of $sha"
+    # A commit whose CI never starts or never ends must not look healthy forever (#1777): .autodeploy-pending holds
+    # "<commit> <epoch seconds when it was first seen waiting>", and after AUTODEPLOY_PENDING_LIMIT seconds the signal is a fail.
+    now=$(date +%s)
+    pending_since=$(sed -n "s/^$full //p" .autodeploy-pending 2> /dev/null | head -n 1 || true)
+    case "$pending_since" in
+      '' | *[!0-9]*)
+        pending_since=$now
+        echo "$full $now" > .autodeploy-pending
+        ;;
+    esac
+    if [ $((now - pending_since)) -ge "${AUTODEPLOY_PENDING_LIMIT:-3600}" ]; then
+      reason="no finished CI for $sha after $(((now - pending_since) / 60)) minutes: a run is missing or stuck, so it is not deployed"
+      # The minutes change on every run, so the journal line leaves them out.
+      say "no finished CI for $sha for too long: a run is missing or stuck (deployed: $(cat .deployed 2> /dev/null || echo none))$token_note"
+      signal fail "$reason. Check the Actions runs of this commit; start one with: gh workflow run ci.yml --ref main$token_note"
+      exit 0
+    fi
+    say "waiting for CI of $sha (deployed: $(cat .deployed 2> /dev/null || echo none))$token_note"
+    signal ok "waiting for CI of $sha$token_note"
     exit 0
     ;;
   fail)
@@ -154,10 +188,12 @@ case "$state" in
     fi
     echo "$sha" > .autodeploy-failed
     echo "$sha" > .autodeploy-ci-failed
-    signal fail "CI failed for $sha"
+    signal fail "CI failed for $sha$token_note"
     exit 0
     ;;
 esac
+rm -f .autodeploy-pending
+[ -z "$token_note" ] || echo "deploying $sha$token_note"
 if [ -n "$ci_retry" ]; then
   echo "CI of $sha is green now; deploying"
   rm -f .autodeploy-failed .autodeploy-ci-failed
@@ -170,9 +206,25 @@ git checkout --quiet --detach "$full"
 # The output of the deploy is kept in .last-deploy.log (overwritten by each run), and a failed deploy sends its last lines
 # with the fail signal, so the reason is visible without a shell (#872). Values that look like a token, secret, password or
 # key are masked first; the deploy scripts do not print them, this is a second guard.
-if APPS_DEPLOY_LOCKED=1 bash deploy/remote-deploy.sh deploy "$full" 2>&1 | tee .last-deploy.log; then
+# Exit code 75 means that the deploy failed before it changed a container, for example on a git, registry or SSM error. The same
+# commit is then tried again on the next runs, AUTODEPLOY_TRIES times in all, before it is marked as failed (#1825).
+# .autodeploy-tries holds "<commit> <failed tries>".
+code=0
+APPS_DEPLOY_LOCKED=1 bash deploy/remote-deploy.sh deploy "$full" 2>&1 | tee .last-deploy.log || code=$?
+tries=$(sed -n "s/^$full //p" .autodeploy-tries 2> /dev/null | head -n 1 || true)
+case "$tries" in '' | *[!0-9]*) tries=0 ;; esac
+tries=$((tries + 1))
+limit=${AUTODEPLOY_TRIES:-3}
+if [ "$code" -eq 75 ] && [ "$tries" -lt "$limit" ]; then
+  echo "$full $tries" > .autodeploy-tries
+  echo "deploy of $sha failed before it changed a container (try $tries of $limit); trying again on the next run"
+  signal ok "deploy of $sha failed before it changed a container (try $tries of $limit); trying again"
+  exit 0
+fi
+rm -f .autodeploy-tries
+if [ "$code" -eq 0 ]; then
   rm -f .autodeploy-failed
-  signal ok "deployed $sha"
+  signal ok "deployed $sha$token_note"
   deploy_record "$full" || true
 else
   echo "$sha" > .autodeploy-failed

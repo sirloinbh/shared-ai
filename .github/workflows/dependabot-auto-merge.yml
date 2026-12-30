@@ -1,16 +1,18 @@
 # Managed file. Edit it in sirloinbh/project-standards templates/service/.github/workflows/
 # Merges Dependabot's patch and minor update PRs once the required checks pass, and labels major ones for review (ADR-0037, #38).
 # User decision 2026-12-22: this also applies in the app repos, although a merge to main is a production deploy.
-# It runs on pull_request_target so the token may write for a Dependabot PR; it never checks out or runs the PR's code.
+# It runs on pull_request: GitHub does not start pull_request_target workflows in a public repo by default (#1777), and the
+# permissions below raise the read-only token a Dependabot PR gets. It never checks out or runs the PR's code.
 # With the repo setting "Allow auto-merge" (docs/repo-settings.md) and the required checks of the branch protection,
 # `gh pr merge --auto` waits for them and merges only when they are green; without it the job waits for the checks itself.
 name: dependabot-auto-merge
 
-on: pull_request_target
+on: pull_request
 
 permissions:
   contents: write
   pull-requests: write
+  actions: write # start ci on main after the merge
 
 jobs:
   auto-merge:
@@ -28,7 +30,19 @@ jobs:
         # Auto-merge waits for the required checks. Where GitHub does not offer it (a private repo on the Free plan has
         # neither auto-merge nor branch protection), wait for the PR's checks here and merge only when all are green.
         run: |
-          if gh pr merge --auto --merge "$PR_URL"; then exit 0; fi
+          # A merge made with this token starts no push run, and autodeploy waits for a ci run of the commit on main (#1777).
+          # A run started by hand is GitHub's exception to that rule, so start one.
+          start_ci() { gh workflow run ci.yml --repo "$REPO" --ref main; }
+          if gh pr merge --auto --merge "$PR_URL"; then
+            for _ in $(seq 1 80); do
+              state=$(gh pr view "$PR_URL" --json state --jq .state || echo unknown)
+              if [ "$state" = MERGED ]; then start_ci; exit 0; fi
+              if [ "$state" = CLOSED ]; then exit 0; fi
+              sleep 30
+            done
+            echo "::warning::The PR was not merged within 40 minutes. If it merges later, start ci on main by hand (gh workflow run ci.yml --ref main), or it is deployed with the next merge."
+            exit 0
+          fi
           echo "::notice::Auto-merge is not available here; waiting for the checks, then merging."
           found=no
           for _ in $(seq 1 30); do
@@ -41,11 +55,13 @@ jobs:
           fi
           if gh pr checks "$PR_URL" --watch --fail-fast; then
             gh pr merge --merge "$PR_URL"
+            start_ci
           else
             echo "::notice::A check failed; the PR stays open for a review."
           fi
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Label major updates and leave them open
         if: ${{ endsWith(steps.metadata.outputs.dependency-group, 'major') || steps.metadata.outputs.update-type == 'version-update:semver-major' }}
