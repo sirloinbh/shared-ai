@@ -35,7 +35,7 @@ function memoryDb() {
         conversations.set(values[0] as string, { owner: values[1] as string, messages: JSON.parse(values[2] as string) });
         return { rows: [] as R[] };
       }
-      if (/select messages from chat_conversations/.test(text)) {
+      if (/update chat_conversations set updated_at = now\(\) .* returning messages/.test(text)) {
         const row = conversations.get(values[0] as string);
         return { rows: (row && row.owner === values[1] ? [{ messages: row.messages }] : []) as R[] };
       }
