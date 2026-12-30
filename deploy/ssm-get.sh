@@ -38,8 +38,9 @@ region=$(file_value "$key_file" SECRETS_AWS_REGION)
 region=${region:-ap-northeast-2}
 id=$(file_value "$key_file" SECRETS_AWS_ACCESS_KEY_ID)
 secret=$(file_value "$key_file" SECRETS_AWS_SECRET_ACCESS_KEY)
+# The callers hold the lock of all apps, so a stalled connection must end soon (#1811): at most 3 tries of 15 seconds.
 response=$(printf 'user = "%s:%s"\n' "$id" "$secret" |
-  curl -fsS -K - --aws-sigv4 "aws:amz:$region:ssm" \
+  curl -fsS --connect-timeout 5 -m 15 --retry 2 -K - --aws-sigv4 "aws:amz:$region:ssm" \
     -H 'Content-Type: application/x-amz-json-1.1' \
     -H 'X-Amz-Target: AmazonSSM.GetParameter' \
     --data "{\"Name\":\"$name\",\"WithDecryption\":true}" \

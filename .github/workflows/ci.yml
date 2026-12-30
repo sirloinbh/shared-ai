@@ -2,7 +2,8 @@
 # Calls the central shared CI (reusable-service-ci) pinned to the central commit that was synced.
 name: ci
 
-on: [push, pull_request]
+# workflow_dispatch: dependabot-auto-merge.yml starts it on main after its merge, which makes no push run (#1777).
+on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -17,9 +18,11 @@ concurrency:
 
 jobs:
   ci:
-    uses: sirloinbh/project-standards/.github/workflows/reusable-service-ci.yml@b9be54332b058b8b1c0d8e41c41a2edde7d47170
+    uses: sirloinbh/project-standards/.github/workflows/reusable-service-ci.yml@c123314e8606a692a65c49a11394a0bc700ceab3
     with:
       node-version: '24.21.0'
       npm-version: '11.19.0'
       push-images: true
       image-prefix: 'ghcr.io/sirloinbh/shared-ai'
+      postgres-image: ''
+      migration-check: false
