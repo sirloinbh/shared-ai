@@ -70,6 +70,8 @@ export type ServerConfig = HubConfig & {
   openToUsers: boolean;
   anthropicApiKey: string | undefined;
   model: string;
+  /** Ids of scheduled insight jobs that do not run (AI_JOBS_OFF, comma separated). */
+  jobsOff: string[];
   /** The shared sign-in service on the shared-auth network (AUTH_INTERNAL_URL). Unset: the AI shell is off. */
   authUrl: string | undefined;
   /** The root domain whose subdomains may call /api/chat from a browser (AI_ROOT_DOMAIN). Unset: no browser origin. */
@@ -108,6 +110,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     openToUsers: env.AI_OPEN_TO_USERS?.trim().toLowerCase() === 'true',
     anthropicApiKey: env.ANTHROPIC_API_KEY?.trim() || undefined,
     model: env.CLAUDE_MODEL?.trim() || 'claude-opus-5-5',
+    jobsOff: (env.AI_JOBS_OFF ?? '').split(',').map((id) => id.trim()).filter(Boolean),
     authUrl: env.AUTH_INTERNAL_URL?.trim() || undefined,
     rootDomain: env.AI_ROOT_DOMAIN?.trim().toLowerCase() || undefined,
     serviceCallers: parseServiceCallers(env.AI_SERVICE_TOKENS),

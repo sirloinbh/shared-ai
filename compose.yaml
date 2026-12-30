@@ -50,6 +50,8 @@ services:
       AI_OPEN_TO_USERS: ${AI_OPEN_TO_USERS:-false}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-opus-5-5}
+      # Scheduled insight jobs that are switched off, by id, comma separated (project-standards ADR-0038).
+      AI_JOBS_OFF: ${AI_JOBS_OFF:-}
       # The AI shell (/api/chat) asks the shared sign-in who is calling, over the shared-auth network (#612).
       AUTH_INTERNAL_URL: ${AUTH_INTERNAL_URL:-http://shared-auth-api:3110}
       AI_ROOT_DOMAIN: ${AI_ROOT_DOMAIN:-daysofme.com}

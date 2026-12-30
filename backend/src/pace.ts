@@ -73,15 +73,15 @@ export function cycleBounds(now: Date, cycleDay: number): { start: Date; end: Da
   return { start, end };
 }
 
-/** Estimated dollars of every ai_usage row since `start`. */
-export async function spentSince(db: Db, start: Date): Promise<number> {
+/** Estimated dollars of every ai_usage row since `start`, or only of the rows with this `page` (one scheduled job). */
+export async function spentSince(db: Db, start: Date, page?: string): Promise<number> {
   const { rows } = await db.query<{ model: string; long_prompt: boolean; input: string; output: string; cache_read: string; cache_write: string; web_searches: string }>(
     `select model, (input_tokens + cache_read_tokens + cache_write_tokens) > ${LONG_PROMPT_TOKENS} as long_prompt,
             sum(input_tokens)::text as input, sum(output_tokens)::text as output,
             sum(cache_read_tokens)::text as cache_read, sum(cache_write_tokens)::text as cache_write,
             sum(web_searches)::text as web_searches
-       from ai_usage where created_at >= $1 group by model, long_prompt`,
-    [start],
+       from ai_usage where created_at >= $1 and ($2::text is null or page = $2) group by model, long_prompt`,
+    [start, page ?? null],
   );
   return rows.reduce(
     (sum, r) => sum + costUsd(r.model, { input: Number(r.input), output: Number(r.output), cacheRead: Number(r.cache_read), cacheWrite: Number(r.cache_write) }, { longPrompt: r.long_prompt, webSearches: Number(r.web_searches) }),
