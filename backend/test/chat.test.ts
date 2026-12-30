@@ -30,7 +30,7 @@ function fakeDb(usedTokens = 0, userTokens: Record<string, number> = {}) {
         conversations.set(values[0] as string, { owner: values[1] as string, messages: JSON.parse(values[2] as string) });
         return { rows: [] as R[] };
       }
-      if (/select messages from chat_conversations/.test(text)) {
+      if (/update chat_conversations set updated_at = now\(\) .* returning messages/.test(text)) {
         const row = conversations.get(values[0] as string);
         return { rows: (row && row.owner === values[1] ? [{ messages: row.messages }] : []) as R[] };
       }
@@ -901,6 +901,25 @@ test('a change that waits for Allow when the stream closes is refused, and Claud
     assertPaired(saved());
     assert.equal(s.app.state.calls.length, 0, 'the read after it does not run either');
     assert.equal(s.requests.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a message counts for the retention period even when its turn fails (#106)', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const s = await setup({ answers: [claudeMessage([text('Hello')])] });
+  const touched: unknown[] = [];
+  const query = s.db.db.query;
+  s.db.db.query = async <R>(sql: string, values?: unknown[]) => {
+    if (/update chat_conversations set updated_at = now\(\)/.test(sql)) touched.push(values);
+    return query<R>(sql, values);
+  };
+  try {
+    await (await post(s, '/api/chat', BODY)).text();
+    // No answer is left, so this turn fails and saves nothing.
+    assert.equal(parse(await (await post(s, '/api/chat', { ...BODY, conversationId: CONVERSATION })).text()).at(-1)!.type, 'error');
+    assert.deepEqual(touched, [[CONVERSATION, OWNER]]);
   } finally {
     await s.close();
   }
