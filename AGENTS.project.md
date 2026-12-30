@@ -21,7 +21,7 @@ Run them in `backend/` before committing and before creating or updating a PR, a
 
 ## Rules for this repo
 
-- The app side of the tool contract is the managed file `templates/app/backend/src/standard/tools.ts` in project-standards. `test/fake-app.ts` holds a copy of its `verifyCallToken`; when that file changes, update the copy (and this service) in the same change. A change to the token or the routes is a central PR first.
+- The app side of the tool contract is the managed file `templates/app/backend/src/standard/tools.ts` in project-standards. The central sync writes it to `backend/test/standard/tools.ts`, and `test/fake-app.ts` checks tokens with its `verifyCallToken`. Do not edit that file here; when it changes, update this service in the same change. A change to the token or the routes is a central PR first.
 - Never forward a client's token to an app (no token passthrough). Each app call carries a token signed here for that one app.
 - Every Claude request goes through `ClaudeCaller` (budget check first, one `ai_usage` row after). Do not call the SDK directly, and do not store prompt or answer text in `ai_usage`.
 - Tests never use a real Claude key or a real app. Never write secret values (the signing key, the Claude key, the DB password, SSM keys) into the repo, logs, PRs, or chat. `.env.example` lists only the keys.

@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
+import { listen } from './listen.js';
 
 async function serve(app: ReturnType<typeof createApp>, run: (base: string) => Promise<void>) {
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
+  const { server, url } = await listen(app);
   try {
-    await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    await run(url);
   } finally {
     server.close();
   }

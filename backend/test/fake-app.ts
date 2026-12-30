@@ -4,11 +4,11 @@
 // registerToolRoutes there: the list as `{ app, tools }`, a call as `{ result }`, errors as `{ error }` with 401, 403,
 // 404, or 400; a token works once, for the tool it names.
 import type { KeyObject } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
 
 import express from 'express';
 
 import { createSeenTokens, LIST_TOOL, MAX_TOKEN_SECONDS, type ToolCaller, verifyCallToken } from './standard/tools.js';
+import { listen } from './listen.js';
 
 export { MAX_TOKEN_SECONDS, verifyCallToken };
 
@@ -93,8 +93,6 @@ export async function startFakeApp(app: string, publicKey: KeyObject, tools: unk
       fail(res, err);
     }
   });
-  const listener = server.listen(0, '127.0.0.1');
-  await new Promise((resolve) => listener.once('listening', resolve));
-  const url = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+  const { server: listener, url } = await listen(server);
   return { url, state, close: () => new Promise<void>((resolve) => listener.close(() => resolve())) };
 }

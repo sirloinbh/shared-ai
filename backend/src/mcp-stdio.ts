@@ -1,7 +1,7 @@
 // The MCP server over stdio, for Claude Code or Claude Desktop on the owner's PC through SSH (ADR-0017 stage 1):
 //   ssh ubuntu@<server> docker exec -i shared-ai-api-1 node dist/mcp-stdio.js
-// The SSH key is the authentication. Every call token names the client `stdio` and grants the called app's read and
-// write scopes; the app still checks the scope and writes its audit row. stdout carries only MCP messages, so logs
+// The SSH key is the authentication. Every call token names the client `stdio`, one tool, and the one scope that
+// tool needs; the app still checks the scope and writes its audit row. stdout carries only MCP messages, so logs
 // go to stderr. It needs no database.
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 

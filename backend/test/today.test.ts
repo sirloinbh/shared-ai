@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
@@ -7,6 +6,7 @@ import type { ChatStore } from '../src/chat-store.js';
 import type { HubTool, ToolHub } from '../src/hub.js';
 import type { SessionCheck } from '../src/session.js';
 import { collectCards, summaryTools } from '../src/today.js';
+import { listen } from './listen.js';
 
 const OWNER = 'user-1';
 const HEADERS = { 'content-type': 'application/json', 'x-requested-with': 'ai-shell', origin: 'https://home.daysofme.com', cookie: 'sirloinbh.session_token=abc' };
@@ -38,7 +38,7 @@ function fakeHub(answers: Record<string, unknown | Error>, tools: HubTool[], dow
 }
 
 async function serve(hub: ToolHub, session?: SessionCheck, withToday = true) {
-  const server = createApp({
+  const { server, url: base } = await listen(createApp({
     ping: async () => {},
     apps: () => [],
     chat: {
@@ -51,9 +51,7 @@ async function serve(hub: ToolHub, session?: SessionCheck, withToday = true) {
       rootDomain: 'daysofme.com',
     },
     ...(withToday ? { today: { session: session ?? (async () => ({ status: 'ok', user: { id: OWNER, email: null } })), hub, owner: OWNER } } : {}),
-  }).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }));
   return {
     post: (headers: Record<string, string> = HEADERS) => fetch(`${base}/api/chat/today`, { method: 'POST', headers, body: '{}' }),
     close: () => {

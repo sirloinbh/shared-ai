@@ -74,7 +74,7 @@ export type ServerConfig = HubConfig & {
   authUrl: string | undefined;
   /** The root domain whose subdomains may call /api/chat from a browser (AI_ROOT_DOMAIN). Unset: no browser origin. */
   rootDomain: string | undefined;
-  /** Apps whose backends may call /api/service (AI_SERVICE_TOKENS, hashes only). Empty: the routes are off. */
+  /** Apps whose backends may call /api/service (AI_SERVICE_TOKENS holds the raw tokens; here are only their digests). Empty: the routes are off. */
   serviceCallers: ServiceCaller[];
   /** Where security events go (SECURITY_EVENTS_URL) and this service's intake token (SECURITY_EVENTS_TOKEN). Either unset: no events are sent (#1606). */
   /** AI_USAGE_TOKEN: bearer token for GET /api/internal/usage (the admin console). Unset: the route is off. */
