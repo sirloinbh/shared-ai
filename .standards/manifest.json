@@ -1,5 +1,5 @@
 {
-  "centralSha": "bdb4990e7711f800e47331e9b01e3fa37d0e9ade",
+  "centralSha": "bd71f183b59f72078c49c7f94bb42019ca70b70d",
   "profile": "service",
   "project": null,
   "files": {
@@ -105,12 +105,12 @@
     },
     ".github/workflows/ci.yml": {
       "mode": "full",
-      "sha256": "8f47352ab1265c37d94afbdcbb9e389413ad344628a612a454b74ba71e72851e",
+      "sha256": "05c0e0fab2b5f6fb7b1871655311d0d6818e195df6fd6670b33a1de162e1251b",
       "source": "templates/service/.github/workflows/ci.yml.tmpl"
     },
     ".github/workflows/dependabot-auto-merge.yml": {
       "mode": "full",
-      "sha256": "fa160983db85767aa5e5952d6e7bbb6bda797bdad4bacf2ca83599afd5d760eb",
+      "sha256": "f78f6703c52f761ae57b65100779e9ef50bb4338f38756a784887c52701e0606",
       "source": "templates/service/.github/workflows/dependabot-auto-merge.yml"
     },
     ".gitignore": {
@@ -185,7 +185,7 @@
     },
     "AGENTS.md": {
       "mode": "full",
-      "sha256": "f357b73bfcfa9907d7df0246f6f1e3ecaa7b1c739b8497881fd8c83e17a06eeb",
+      "sha256": "b71e70c283c98e04ef67f472f385bfd7f72ddda19825c92306e76017cb5a7fb2",
       "source": "templates/service/AGENTS.md.tmpl"
     },
     "backend/.dockerignore": {
