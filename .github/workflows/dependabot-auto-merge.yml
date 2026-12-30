@@ -13,6 +13,8 @@ permissions:
   contents: write
   pull-requests: write
   actions: write # start ci on main after the merge
+  checks: read # `gh pr checks` in a private repo
+  statuses: read
 
 jobs:
   auto-merge:
@@ -44,22 +46,31 @@ jobs:
             exit 0
           fi
           echo "::notice::Auto-merge is not available here; waiting for the checks, then merging."
-          found=no
-          for _ in $(seq 1 30); do
-            if [ -n "$(gh pr checks "$PR_URL" 2>/dev/null)" ]; then found=yes; break; fi
-            sleep 10
+          # Every check of the PR counts except this workflow's own, which stays pending while this step runs (#1778), and the two
+          # CI jobs must be there: early in a run the list is still incomplete. `gh pr checks` exits with an error while a check is
+          # pending or failed, so its answer is read, not its exit code.
+          state=
+          for _ in $(seq 1 80); do
+            state=$(gh pr checks "$PR_URL" --json name,bucket,workflow --jq '
+              [.[] | select(.workflow != "dependabot-auto-merge")] as $checks
+              | def has_job($job): any($checks[]; .workflow == "ci" and (.name == $job or (.name | endswith(" / " + $job))));
+              if any($checks[]; .bucket == "fail" or .bucket == "cancel") then "fail"
+              elif any($checks[]; .bucket == "pending") or (has_job("verify") and has_job("docker-build") | not) then "pending"
+              else "pass" end' || true)
+            case "$state" in pass | fail) break ;; esac
+            sleep 30
           done
-          if [ "$found" = no ]; then
-            echo "::notice::No check appeared on the PR within 5 minutes; it stays open."
-            exit 0
-          fi
-          if gh pr checks "$PR_URL" --watch --fail-fast; then
-            gh pr merge --merge "$PR_URL"
-            start_ci
-          else
-            echo "::notice::A check failed; the PR stays open for a review."
-          fi
+          case "$state" in
+            pass)
+              # Merges only the commit whose checks were read; a push in between makes this fail and starts a new run.
+              gh pr merge --merge --match-head-commit "$HEAD_SHA" "$PR_URL"
+              start_ci
+              ;;
+            fail) echo "::notice::A check failed; the PR stays open for a review." ;;
+            *) echo "::warning::The checks did not finish within 40 minutes (last state: ${state:-unreadable}); the PR stays open." ;;
+          esac
         env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
