@@ -184,7 +184,7 @@ test('a job that needs a change runs again only when the app answers something e
 
 test('the daily quiz and the trading insight check for new records; without that tool a job runs as before (#165)', async () => {
   const checks = INSIGHT_JOBS.filter((j) => j.news).map((j) => [j.id, j.news!.tool, j.news!.rule]);
-  assert.deepEqual(checks, [['mock-trading-daily', 'list_holdings', 'changed'], ['study-log-daily', 'list_study_logs', 'records']]);
+  assert.deepEqual(checks, [['mock-trading-daily', 'list_holdings', 'changed'], ['study-log-daily', 'list_study_logs', 'records'], ['study-log-coding-daily', 'problem_of_the_day', 'changed']]);
   const s = await setup([message([text('Done.')])]);
   try {
     assert.equal(await runInsight(s.deps, { ...DAILY, news: { tool: 'gone_tool', rule: 'records', input: () => ({}) } }, SUNDAY_EVENING), 'created');
