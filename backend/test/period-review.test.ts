@@ -122,7 +122,7 @@ test('behind the pace the review uses Fable and a longer limit; with the usable 
   try {
     assert.equal(await runPeriodReview(behind.deps, 'day', new Date('2027-01-09T23:00:00Z')), 'created');
     assert.equal(behind.requests[0]!.model, 'claude-fable-5-2');
-    assert.match(String(behind.requests[0]!.system), /at most 350 words/);
+    assert.match(JSON.stringify(behind.requests[0]!.system), /at most 350 words/);
     assert.deepEqual([behind.requests[0]!.max_tokens, behind.requests[0]!.output_config], [16_000, { effort: 'high' }]);
   } finally {
     await behind.close();

@@ -11,7 +11,7 @@ import { ToolCallError } from './hub.js';
 const CLAUDE_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /**
- * The hub's tools in the Messages API shape. The tools of `firstApp` (the app the owner is in) come first and the
+ * The hub's tools in the Messages API shape. The tools of `firstApp` (the app the conversation began in) come first and the
  * rest keep their order, so a request that names no app meets the current app's tools before any other app's (#916).
  */
 export function claudeTools(tools: readonly HubTool[], firstApp?: string): Anthropic.Tool[] {
@@ -71,7 +71,7 @@ export type ToolLoopOptions = {
   approve: (tool: HubTool, input: unknown, id: string) => Promise<boolean>;
   /** Optional observers, for streaming the turn to the AI shell. They run in order and must not throw. */
   hooks?: ToolLoopHooks;
-  /** The app whose tools are listed first (the app the owner is in). */
+  /** The app whose tools are listed first. Keep it the same within a conversation: another order loses the prompt cache (#111). */
   firstApp?: string;
   /** Claude requests at most per turn (default 10). The last one cannot use tools, so the turn ends with an answer (#109). */
   maxRequests?: number;
@@ -126,14 +126,32 @@ export function withoutThinking(messages: readonly Anthropic.MessageParam[]): An
   });
 }
 
+/** Kept for 5 minutes from the last request that used it, which is longer than the time between two steps. */
+const CACHE: Anthropic.CacheControlEphemeral = { type: 'ephemeral' };
+
+/** The system prompt with a cache breakpoint at its end, so the tools and the system prompt are cached together. */
+function cachedSystem(system: Anthropic.MessageCreateParams['system']): Anthropic.TextBlockParam[] {
+  const blocks = typeof system === 'string' ? [{ type: 'text' as const, text: system }] : (system ?? []);
+  return blocks.map((block, i) => (i === blocks.length - 1 ? { ...block, cache_control: CACHE } : block));
+}
+
 /** Characters of one tool result in the conversation. Every later step and turn sends it again (#117). */
 export const MAX_RESULT_CHARS = 40_000;
+
+/**
+ * Every step sends the whole turn again, so each one caches it for the next (#111): the top-level `cache_control` puts
+ * the breakpoint on the last block. The last allowed step has no next one, and its `tool_choice` makes the cached
+ * messages useless, so it only reads the tools and the system prompt. The tools stay in that request, because the
+ * history names them; `none` only stops new calls.
+ */
+const lastOrCached = (stepLimit: boolean) => (stepLimit ? { tool_choice: { type: 'none' as const } } : { cache_control: CACHE });
 
 /** Runs Claude and the tools it asks for until Claude stops asking. */
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
   const { caller, hub, context, approve, signal } = options;
   const messages: Anthropic.MessageParam[] = [...options.request.messages];
   const tools = claudeTools(hub.list(), options.firstApp);
+  const system = cachedSystem(options.request.system);
   const maxRequests = options.maxRequests ?? 10;
   let change: TurnChange = null;
   // One change that surely happened outweighs one whose outcome is unknown.
@@ -143,8 +161,7 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
   for (let i = 0; ; i++) {
     signal?.throwIfAborted();
     const stepLimit = i + 1 >= maxRequests;
-    // The tools stay in the request (the history names them); `none` only stops new calls.
-    const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools, ...(stepLimit ? { tool_choice: { type: 'none' as const } } : {}) } : {}) }, context, signal);
+    const message = await caller.create({ ...options.request, messages, ...(tools.length ? { tools, system, ...lastOrCached(stepLimit) } : {}) }, context, signal);
     // The whole content goes back, thinking blocks included, so the next request continues the same turn.
     messages.push({ role: 'assistant', content: historyContent(message.content) });
     options.hooks?.onMessage?.(message);

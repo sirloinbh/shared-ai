@@ -55,7 +55,11 @@ export function nextMonthStart(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 }
 
-/** All tokens of this month's requests: input, output, cache read, and cache write. */
+/**
+ * All tokens of this month's requests: input, output, cache read, and cache write. A cache read counts in full here and
+ * in the per-user and per-caller sums, although it costs far less (#111): the token limits then mean the same with and
+ * without caching. The dollar budget (pace.ts) uses the real cache prices.
+ */
 export async function monthTokens(db: Db, now: Date): Promise<number> {
   const { rows } = await db.query<{ total: string | null }>(
     `select sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens)::text as total
