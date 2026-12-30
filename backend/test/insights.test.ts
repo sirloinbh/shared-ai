@@ -88,7 +88,7 @@ async function setup(answers: Anthropic.Message[] = []) {
 test('every job names a registry app, a period and a unique id', () => {
   const ids = new Set(INSIGHT_JOBS.map((j) => j.id));
   assert.equal(ids.size, INSIGHT_JOBS.length);
-  for (const job of INSIGHT_JOBS) assert.match(job.id, new RegExp(`^${job.app}-(daily|weekly|monthly)$`));
+  for (const job of INSIGHT_JOBS) assert.match(job.id, new RegExp(`^${job.app}-([a-z-]+-)?(daily|weekly|monthly)$`));
 });
 
 test('the ranges follow the reviews: yesterday, the week ending Sunday evening, the past month', () => {

@@ -10,7 +10,7 @@ import { ToolHub } from './hub.js';
 import { securityEventsFor } from './security-events.js';
 import { createSessionCheck } from './session.js';
 import { createSigner } from './signing.js';
-import { insightsSince, startInsightScheduler } from './insights.js';
+import { insightsSince, jobsOn, startInsightScheduler } from './insights.js';
 import { latestPeriodReview, startPeriodReviewScheduler, type StoredPeriod } from './period-review.js';
 import { latestReview, startWeeklyReviewScheduler } from './weekly-review.js';
 
@@ -44,7 +44,7 @@ if (caller) startWeeklyReviewScheduler({ db: pool, caller, hub, model: config.mo
 // The daily and monthly reviews (#91) follow the same pace.
 if (caller) startPeriodReviewScheduler({ db: pool, caller, hub, model: config.model, credit: config.credit });
 // The per-app insights (#92) run at the same times, one job after another.
-if (caller) startInsightScheduler({ db: pool, caller, hub, model: config.model, credit: config.credit });
+if (caller) startInsightScheduler({ db: pool, caller, hub, model: config.model, credit: config.credit }, { jobs: jobsOn(config.jobsOff) });
 
 // App backends call /api/service with a bearer token from AI_SERVICE_TOKENS (#53). Only a digest of each token is kept in memory.
 const service = config.serviceCallers.length > 0 ? { callers: config.serviceCallers, hub, store: new ChatStore(pool), caller, owner: config.owner, openToUsers: config.openToUsers, model: config.model, events, latestReview: () => latestReview(pool), latestPeriodReview: (period: StoredPeriod) => latestPeriodReview(pool, period), insightsSince: (since: Date, apps: readonly string[] | null) => insightsSince(pool, since, apps) } : undefined;

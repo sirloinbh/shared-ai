@@ -6,22 +6,27 @@ import { BudgetExceededError, type ClaudeCaller, errorCode } from './claude.js';
 import type { Db } from './db.js';
 import { logError } from './log.js';
 import { runToolLoop, type ToolSource } from './loop.js';
-import { type CreditCycle, currentPlan, type Period, type Plan } from './pace.js';
+import { type CreditCycle, currentPlan, cycleBounds, type Period, type Plan, spentSince } from './pace.js';
 
 export type ScheduledDeps = { db: Db; caller: ClaudeCaller | undefined; model: string; credit?: CreditCycle | undefined; log?: (line: string) => void };
 
 /**
  * `unfinished`: Claude answered, but the answer was cut off, refused or still asked for a tool. Nothing is stored.
  * `nothing-new`: the app has no new records for the job, so Claude was not asked (#165).
+ * `capped`: the job spent its own monthly cap (ADR-0038).
  * `unreachable`: it failed before Claude gave any answer, so it cost nothing (#112); `failed` is every other failure.
  */
-export type RunResult = 'created' | 'exists' | 'no-claude' | 'no-tools' | 'nothing-new' | 'empty' | 'unfinished' | 'paused' | 'budget' | 'unreachable' | 'failed';
+export type RunResult = 'created' | 'exists' | 'no-claude' | 'no-tools' | 'nothing-new' | 'capped' | 'empty' | 'unfinished' | 'paused' | 'budget' | 'unreachable' | 'failed';
 
 export type ScheduledRun = {
   /** For log lines, for example `weekly review`. */
   label: string;
   period: Period;
   hub: ToolSource;
+  /** Used instead of the plan of the pace, which then only decides whether the job may run (ADR-0038). */
+  plan?: Plan | undefined;
+  /** Dollars this job may spend per credit cycle. Checked before a run, so the run that crosses it still finishes. */
+  capUsd?: number | undefined;
   /** True when this period already has its row. */
   exists: () => Promise<boolean>;
   /** False: the app has nothing new to write about, so the run ends before Claude is asked. */
@@ -38,8 +43,10 @@ export async function runAndStore(deps: ScheduledDeps, run: ScheduledRun, now: D
   try {
     if (await run.exists()) return 'exists';
     if (run.hub.list().length === 0) return 'no-tools';
-    const plan = await currentPlan(deps.db, deps.credit, deps.model, run.period, now);
-    if (!plan) return 'paused';
+    const paced = await currentPlan(deps.db, deps.credit, deps.model, run.period, now);
+    if (!paced) return 'paused';
+    const plan = run.plan ?? paced;
+    if (run.capUsd !== undefined && (await spentSince(deps.db, cycleBounds(now, deps.credit?.cycleDay ?? 1).start, run.context.page)) >= run.capUsd) return 'capped';
     if (run.hasNews && !(await run.hasNews())) return 'nothing-new';
     const { system, prompt } = run.request(plan);
     const { message, stopReason, stepLimit } = await runToolLoop({
@@ -81,8 +88,8 @@ const MAX_ATTEMPTS = 3;
 /** The wait after the first failure that cost nothing. It doubles each time, up to the longest one. */
 const FIRST_RETRY_MS = 5 * 60_000;
 const LONGEST_RETRY_MS = 6 * 3_600_000;
-/** The wait before an app without new records is read again: records of yesterday may still be added during the day. */
-const NOTHING_NEW_RETRY_MS = 3 * 3_600_000;
+/** The wait before a job without new records, or at its cap, looks again: records of yesterday may still be added during the day. */
+const LOOK_AGAIN_MS = 3 * 3_600_000;
 
 /** What one scheduler tried so far, by period (and job), in memory: a restart starts from zero. */
 export class Attempts {
@@ -105,7 +112,7 @@ export class Attempts {
     if (result === 'created' || result === 'exists') p.used = MAX_ATTEMPTS;
     else if (result === 'empty' || result === 'unfinished') p.used += 2;
     else if (result === 'failed') p.used += 1;
-    else if (result === 'nothing-new') p.retryAt = now.getTime() + NOTHING_NEW_RETRY_MS;
+    else if (result === 'nothing-new' || result === 'capped') p.retryAt = now.getTime() + LOOK_AGAIN_MS;
     else if (result === 'unreachable') p.retryAt = now.getTime() + Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** p.free++);
     this.periods.set(key, p);
   }
